@@ -1,0 +1,51 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Creator Console: Rebuild Release (.exe)",
+      "type": "shell",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "command": "Stop-Process -Name 'CreatorConsole','creator-console' -Force -ErrorAction SilentlyContinue; pnpm tauri build --no-bundle; if ($LASTEXITCODE -eq 0) { Copy-Item 'src-tauri\\target\\release\\creator-console.exe' 'CreatorConsole.exe' -Force; Write-Host 'Build concluido: CreatorConsole.exe' -ForegroundColor Green }",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Creator Console: Dev (Hot Reload)",
+      "type": "shell",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "command": "pnpm tauri dev",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Creator Console: Rodar Todos os Testes",
+      "type": "shell",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "command": "cd ai_worker; uv run pytest -v; if ($LASTEXITCODE -eq 0) { cd ..\\src-tauri; cargo test }; if ($LASTEXITCODE -eq 0) { cd ..; pnpm build }",
+      "group": "test",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true
+      },
+      "problemMatcher": []
+    }
+  ]
+}

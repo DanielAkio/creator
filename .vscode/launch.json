@@ -1,0 +1,30 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Creator Console: Dev (Hot Reload)",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/launch-dev.mjs",
+      "console": "integratedTerminal",
+      "internalConsoleOptions": "neverOpen"
+    },
+    {
+      "name": "Creator Console: Rebuild & Abrir .exe (Release)",
+      "type": "node",
+      "request": "launch",
+      "preLaunchTask": "Creator Console: Rebuild Release (.exe)",
+      "program": "${workspaceFolder}/scripts/launch-exe.mjs",
+      "console": "integratedTerminal",
+      "internalConsoleOptions": "neverOpen"
+    },
+    {
+      "name": "Creator Console: Apenas Abrir .exe",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/launch-exe.mjs",
+      "console": "integratedTerminal",
+      "internalConsoleOptions": "neverOpen"
+    }
+  ]
+}

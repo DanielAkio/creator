@@ -1,0 +1,40 @@
+# Node / Vite / Frontend
+node_modules/
+dist/
+.vite/
+*.local
+*.log
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/WixTools/
+
+# Python / uv (ai_worker)
+ai_worker/.venv/
+ai_worker/.pytest_cache/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Built executables & installers
+CreatorConsole.exe
+*.exe
+*.msi
+*.nsis
+
+# Local media / generated episode outputs
+*.mkv
+*.mp4
+*.wav
+*.flac
+*.mp3
+
+# Secrets & local config (API keys stay in %APPDATA%\CreatorConsole\config.json)
+.env
+.env.*
+config.json
+
+# OS / Editor temp files
+.DS_Store
+Thumbs.db
