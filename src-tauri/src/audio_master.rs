@@ -10,6 +10,130 @@ use tauri::{AppHandle, Emitter};
 
 pub const CANCELLED_MSG: &str = "Masterização cancelada pelo usuário.";
 
+#[cfg(target_os = "windows")]
+fn available_disk_space(dir: &Path) -> Result<u64, String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(
+            lp_directory_name: *const u16,
+            lp_free_bytes_available_to_caller: *mut u64,
+            lp_total_number_of_bytes: *mut u64,
+            lp_total_number_of_free_bytes: *mut u64,
+        ) -> i32;
+    }
+
+    let wide: Vec<u16> = dir
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut free_avail: u64 = 0;
+    let mut total_bytes: u64 = 0;
+    let mut total_free: u64 = 0;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free_avail,
+            &mut total_bytes,
+            &mut total_free,
+        )
+    };
+    if ok == 0 {
+        return Err(format!(
+            "Não foi possível verificar o espaço livre em disco para {}.",
+            dir.display()
+        ));
+    }
+    Ok(free_avail)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn available_disk_space(_dir: &Path) -> Result<u64, String> {
+    Ok(u64::MAX)
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    if bytes as f64 >= GB {
+        format!("{:.2} GB", bytes as f64 / GB)
+    } else {
+        format!("{:.0} MB", bytes as f64 / MB)
+    }
+}
+
+fn drive_label(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    let bytes = s.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' {
+        return format!("{}:", (bytes[0] as char).to_ascii_uppercase());
+    }
+    s.to_string()
+}
+
+fn validate_space_against(
+    video_dir: &Path,
+    temp_dir: &Path,
+    input_size_bytes: u64,
+    total_duration_sec: f64,
+    video_avail: u64,
+    temp_avail: u64,
+) -> Result<(), String> {
+    const MIB: u64 = 1024 * 1024;
+    let video_needed = ((input_size_bytes as f64) * 1.05).ceil() as u64 + 200 * MIB;
+    let temp_needed = ((total_duration_sec.max(0.0) * 200_000.0).ceil() as u64) + 150 * MIB;
+
+    let video_drive = drive_label(video_dir);
+    let temp_drive = drive_label(temp_dir);
+
+    if video_drive == temp_drive {
+        let total_needed = video_needed.saturating_add(temp_needed);
+        if video_avail < total_needed {
+            return Err(format!(
+                "Espaço em disco insuficiente no disco {video_drive} para masterizar com segurança. Necessário: {} · Disponível: {}. Libere espaço antes de continuar.",
+                format_bytes(total_needed),
+                format_bytes(video_avail)
+            ));
+        }
+    } else {
+        if video_avail < video_needed {
+            return Err(format!(
+                "Espaço em disco insuficiente no disco {video_drive} (pasta do vídeo). Necessário: {} · Disponível: {}. Libere espaço antes de continuar.",
+                format_bytes(video_needed),
+                format_bytes(video_avail)
+            ));
+        }
+        if temp_avail < temp_needed {
+            return Err(format!(
+                "Espaço em disco insuficiente no disco {temp_drive} (pasta temporária). Necessário: {} · Disponível: {}. Libere espaço antes de continuar.",
+                format_bytes(temp_needed),
+                format_bytes(temp_avail)
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn ensure_enough_disk_space(
+    video_dir: &Path,
+    temp_dir: &Path,
+    input_size_bytes: u64,
+    total_duration_sec: f64,
+) -> Result<(), String> {
+    let video_avail = available_disk_space(video_dir)?;
+    let temp_avail = available_disk_space(temp_dir)?;
+    validate_space_against(
+        video_dir,
+        temp_dir,
+        input_size_bytes,
+        total_duration_sec,
+        video_avail,
+        temp_avail,
+    )
+}
+
 #[derive(Default, Clone)]
 pub struct AudioMasterState {
     pub active_pids: Arc<Mutex<Vec<u32>>>,
@@ -429,7 +553,16 @@ pub fn run_audio_master(
     let voice_chain = build_voice_pre_chain(&req.preset);
     let total_duration = probe_media(&req.media_path).map(|m| m.duration).unwrap_or(0.0);
 
-    let temp_mic_flac = std::env::temp_dir().join(format!(
+    let video_dir = in_path
+        .parent()
+        .ok_or_else(|| "Pasta do vídeo inválida.".to_string())?;
+    let input_size_bytes = std::fs::metadata(in_path)
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let sys_temp_dir = std::env::temp_dir();
+    ensure_enough_disk_space(video_dir, &sys_temp_dir, input_size_bytes, total_duration)?;
+
+    let temp_mic_flac = sys_temp_dir.join(format!(
         "creator_console_mic_{}.flac",
         uuid::Uuid::new_v4()
     ));
@@ -840,5 +973,36 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn disk_space_check_detects_insufficient_space() {
+        let tmp = std::env::temp_dir();
+        let avail = available_disk_space(&tmp).expect("deve consultar espaço livre no Windows");
+        assert!(avail > 0);
+
+        // Simula vídeo de 10 GB + 1h de duração no mesmo disco com apenas 5 GB livres -> deve bloquear
+        let err = validate_space_against(
+            Path::new(r"C:\videos"),
+            Path::new(r"C:\temp"),
+            10 * 1024 * 1024 * 1024,
+            3600.0,
+            5 * 1024 * 1024 * 1024,
+            5 * 1024 * 1024 * 1024,
+        )
+        .unwrap_err();
+        assert!(err.contains("Espaço em disco insuficiente"));
+        assert!(err.contains("C:"));
+
+        // Com 15 GB livres -> deve passar
+        assert!(validate_space_against(
+            Path::new(r"C:\videos"),
+            Path::new(r"C:\temp"),
+            10 * 1024 * 1024 * 1024,
+            3600.0,
+            15 * 1024 * 1024 * 1024,
+            15 * 1024 * 1024 * 1024,
+        )
+        .is_ok());
     }
 }

@@ -58,11 +58,11 @@ def build_thumbnail_prompt(
 
     if has_face_refs:
         lines.append(
-            f"1. **Rosto do Criador na parte ESQUERDA**: Use as primeiras imagens de referência do rosto do criador para preservar EXATAMENTE seus traços faciais reais, cabelo, barba e identidade com qualidade fotográfica hiper-realista, com a expressão facial: **{expression or 'surpreso'}**. Posicione-o no lado ESQUERDO (rosto e ombros limpos, sem brilho artificial excessivo), com iluminação natural integrada à cena. **PROIBIDO adicionar acessórios (óculos, headset, fones, chapéus, bonés, joias) ou mãos/braços perto do rosto.**"
+            f"1. **Rosto do Criador na parte ESQUERDA**: Use as primeiras imagens de referência do rosto do criador para preservar EXATAMENTE seus traços faciais reais, cabelo, barba e identidade com qualidade fotográfica hiper-realista, com a expressão facial: **{expression or 'surpreso'}**. Posicione-o no lado ESQUERDO (rosto e ombros limpos, sem brilho artificial excessivo), com iluminação natural integrada à cena. **OLHOS 100% ALINHADOS E NATURAIS (NUNCA vesgo/estrábico): ambas as pupilas devem estar perfeitamente paralelas e focadas na mesma direção (olhando diretamente para a câmera ou ambos alinhados para o mesmo ponto).** **PROIBIDO adicionar acessórios (óculos, headset, fones, chapéus, bonés, joias) ou mãos/braços perto do rosto.**"
         )
     if has_game_frame:
         lines.append(
-            "2. **Monstro / Chefe / Objeto em Destaque (centro-direita)**: Destaque o principal monstro, chefe ou elemento central do frame do jogo fornecido em foco nítido e iluminação dramática."
+            "2. **Inimigo / Chefe / Objeto em Destaque (centro-direita) — PRESERVE AO MÁXIMO OS TRAÇOS ORIGINAIS**: Mantenha FIELMENTE o design, silhueta, rosto, armadura, armas, proporções e estilo visual característico dos inimigos/monstros presentes no frame do jogo fornecido (NÃO redesenhe nem substitua por outro monstro genérico), AO MESMO TEMPO em que dá forte destaque cinematográfico com foco nítido, contraste rico e iluminação dramática de recorte (rim light)."
         )
         lines.append(
             "3. **Background Cinematográfico 100% LIMPO**: Use o cenário do frame do jogo fornecido com cores ricas e profundidade de campo cinematográfica."
