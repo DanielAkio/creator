@@ -73,7 +73,7 @@ const DEFAULT_PROMPT_SEO_MOMENTS = `Você é um diretor de thumbnails especialis
 const DEFAULT_PROMPT_THUMBNAIL = `Crie uma fotografia/arte cinematográfica minimalista em 16:9 para thumbnail de YouTube de gameplay.
 
 ### Composição Minimalista Obrigatória (EXATAMENTE apenas 3 elementos visuais na arte)
-1. **Rosto do Criador na parte ESQUERDA**: Use as primeiras imagens de referência do rosto do criador (se fornecidas) para preservar EXATAMENTE seus traços faciais reais, cabelo, barba e identidade com qualidade fotográfica hiper-realista, com a expressão facial: **{expressao}**. Posicione-o no lado ESQUERDO (rosto e ombros limpos), com iluminação natural integrada à cena. **OLHOS 100% ALINHADOS E NATURAIS (NUNCA vesgo/estrábico): ambas as pupilas devem estar perfeitamente paralelas e focadas na mesma direção (olhando diretamente para a câmera ou ambos alinhados para o mesmo ponto).** **PROIBIDO adicionar acessórios (óculos, headset, fones, chapéus, bonés, joias) ou mãos/braços perto do rosto.**
+1. **Rosto do Criador na parte ESQUERDA (Ângulo Perfil 3/4 Olhando para a Cena)**: Use as primeiras imagens de referência do rosto do criador (se fornecidas) para preservar EXATAMENTE seus traços faciais reais, cabelo, barba e identidade com qualidade fotográfica hiper-realista, com a expressão facial: **{expressao}**. **POSE E ÂNGULO OBRIGATÓRIOS**: Posicione-o no lado ESQUERDO em **ângulo perfil 3/4 virado para a DIREITA** (rosto e ombros girados ~35°–45° em direção ao centro-direita da imagem, reagindo à cena/inimigo — **NUNCA de frente 100% frontal e NUNCA olhando para a câmera**), com rosto e ombros limpos e iluminação natural integrada à cena. **OLHOS 100% ALINHADOS E NATURAIS (NUNCA vesgo/estrábico): ambas as pupilas perfeitamente paralelas e focadas juntas na cena/inimigo à direita.** **PROIBIDO adicionar acessórios (óculos, headset, fones, chapéus, bonés, joias) ou mãos/braços perto do rosto.**
 2. **Inimigo / Chefe / Objeto em Destaque (centro-direita) — PRESERVE AO MÁXIMO OS TRAÇOS ORIGINAIS**: Mantenha FIELMENTE o design, silhueta, rosto, armadura, armas, proporções e estilo visual característico dos inimigos/monstros presentes no frame do jogo fornecido (NÃO redesenhe nem substitua por outro monstro genérico), AO MESMO TEMPO em que dá forte destaque cinematográfico com foco nítido, contraste rico e iluminação dramática de recorte (rim light).
 3. **Background Cinematográfico 100% LIMPO**: Use o cenário do frame do jogo fornecido (ou de **{jogo}**) com cores ricas e leve profundidade de campo para destacar ainda mais os inimigos.
 
@@ -361,7 +361,7 @@ export function SettingsPage({
         </div>
 
         <p className="text-xs text-zinc-400">
-          Cadastre 3 a 5 fotos bem iluminadas (frente e leve perfil). Elas valem para todos os vídeos e permitem que o Nano Banana gere expressões faciais mantendo seus traços reais.
+          Cadastre 3 a 5 fotos bem iluminadas em perfil 3/4 virado para a direita (olhando para a cena). Elas valem para todos os vídeos e permitem que o Nano Banana gere expressões faciais mantendo seus traços reais e o ângulo ideal.
         </p>
 
         {faceRefs.length > 0 ? (

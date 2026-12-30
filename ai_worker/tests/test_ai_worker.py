@@ -387,6 +387,9 @@ def test_thumbnail_prompt_and_youtube_export(tmp_path: Path) -> None:
         extra_style="Iluminação roxa e laranja",
     )
     assert "ESQUERDA" in prompt
+    assert "perfil 3/4" in prompt
+    assert "NUNCA olhando para a câmera" in prompt
+    assert "olhando diretamente para a câmera" not in prompt
     assert "ZERO TEXTO" in prompt
     assert "ZERO INTERFACE DE JOGO" in prompt
     assert "ZERO MÃOS OU ARMAS" in prompt
