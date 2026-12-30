@@ -440,40 +440,6 @@ export default function App() {
                       </option>
                     ))}
                   </select>
-
-                  {activeSeries && (
-                    <div
-                      className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs ${
-                        episodeNumber === null
-                          ? "border-amber-500/70 bg-amber-950/20"
-                          : "border-zinc-700 bg-zinc-950"
-                      }`}
-                    >
-                      <span
-                        className={
-                          episodeNumber === null ? "text-amber-300" : "text-zinc-400"
-                        }
-                      >
-                        Ep #
-                      </span>
-                      <input
-                        type="number"
-                        min={1}
-                        value={episodeNumber ?? ""}
-                        placeholder="--"
-                        onChange={(e) => {
-                          const raw = e.target.value.trim();
-                          if (!raw) {
-                            setEpisodeNumber(null);
-                            return;
-                          }
-                          const n = parseInt(raw, 10);
-                          setEpisodeNumber(Number.isFinite(n) && n >= 1 ? n : null);
-                        }}
-                        className="w-11 bg-transparent font-semibold text-white placeholder:text-zinc-500 focus:outline-none"
-                      />
-                    </div>
-                  )}
                 </div>
               </div>
 
@@ -516,6 +482,7 @@ export default function App() {
                 series={appData.series}
                 selectedSeriesId={selectedSeriesId}
                 episodeNumber={activeSeries ? episodeNumber : 0}
+                onEpisodeNumberChange={setEpisodeNumber}
                 segments={segments}
                 transcribeBusy={transcribeBusy}
                 seoResult={seoResult}

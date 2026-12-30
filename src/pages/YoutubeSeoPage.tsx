@@ -24,6 +24,7 @@ interface Props {
   series: SeriesProfile[];
   selectedSeriesId: string;
   episodeNumber: number | null;
+  onEpisodeNumberChange: (ep: number | null) => void;
   segments: TranscriptSegment[];
   transcribeBusy?: boolean;
   seoResult: YoutubeSeoResult | null;
@@ -36,6 +37,7 @@ export function YoutubeSeoPage({
   series,
   selectedSeriesId,
   episodeNumber,
+  onEpisodeNumberChange,
   segments,
   transcribeBusy = false,
   seoResult,
@@ -68,7 +70,7 @@ export function YoutubeSeoPage({
       return;
     }
     if (needsEpisodeNumber) {
-      setError("Preencha o número do episódio (Ep #) no topo antes de gerar o SEO.");
+      setError("Preencha o número do episódio (Ep #) antes de gerar o SEO.");
       return;
     }
     setLoading(true);
@@ -103,7 +105,7 @@ export function YoutubeSeoPage({
     : transcribeBusy
       ? "Bloqueado: aguardando finalizar a transcrição..."
       : needsEpisodeNumber
-        ? "Preencha o número do episódio (Ep #) no topo antes de gerar o SEO."
+        ? "Preencha o número do episódio (Ep #) antes de gerar o SEO."
         : isDone
           ? `${seoResult.titles.length} títulos · descrição · ${seoResult.highlight_moments?.length ?? 0} momentos prontos.`
           : segments.length > 0
@@ -121,6 +123,38 @@ export function YoutubeSeoPage({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {activeSeries && (
+            <div
+              className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs ${
+                needsEpisodeNumber
+                  ? "border-amber-500/70 bg-amber-950/20"
+                  : "border-zinc-700 bg-zinc-950"
+              }`}
+            >
+              <span
+                className={needsEpisodeNumber ? "text-amber-300" : "text-zinc-400"}
+              >
+                Ep #
+              </span>
+              <input
+                type="number"
+                min={1}
+                value={episodeNumber ?? ""}
+                placeholder="--"
+                onChange={(e) => {
+                  const raw = e.target.value.trim();
+                  if (!raw) {
+                    onEpisodeNumberChange(null);
+                    return;
+                  }
+                  const n = parseInt(raw, 10);
+                  onEpisodeNumberChange(Number.isFinite(n) && n >= 1 ? n : null);
+                }}
+                className="w-11 bg-transparent font-semibold text-white placeholder:text-zinc-500 focus:outline-none"
+              />
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => setShowOptions((v) => !v)}
