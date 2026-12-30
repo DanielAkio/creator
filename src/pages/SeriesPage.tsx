@@ -155,12 +155,12 @@ export function SeriesPage({
       const profileToSave: SeriesProfile = {
         ...editing,
         game_name: gameName,
-        title_pattern: editing.title_pattern.trim() || "{jogo} #{episodio} - {titulo}",
+        title_pattern: "{jogo} #{episodio} - {titulo}",
         game_summary: info.game_summary || "",
         hashtags: info.hashtags || "",
         youtube_tags: info.youtube_tags || "",
         context_prompt: info.context_prompt || "",
-        cover_path: editing.cover_path || info.cover_path || "",
+        cover_path: info.cover_path || "",
       };
 
       const data = await api.upsertSeries(profileToSave);
@@ -417,93 +417,95 @@ export function SeriesPage({
             <label className="text-xs font-medium text-zinc-300">Nome do Jogo</label>
             <input
               type="text"
+              autoFocus={!isEditingExisting}
               value={editing.game_name}
               onChange={(e) => updateEditing({ game_name: e.target.value })}
+              onKeyDown={(e) => {
+                if (!isEditingExisting && e.key === "Enter" && !saving && editing.game_name.trim()) {
+                  e.preventDefault();
+                  void handleCreateSeries();
+                }
+              }}
               placeholder="Ex: Queen's Domain"
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-indigo-500 focus:outline-none"
             />
           </div>
 
-          <div className="space-y-1.5">
-            <label className="text-xs font-medium text-zinc-300">Padrão de Título</label>
-            <input
-              type="text"
-              value={editing.title_pattern}
-              onChange={(e) => updateEditing({ title_pattern: e.target.value })}
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-indigo-500 focus:outline-none"
-            />
-            <p className="text-xs text-zinc-400">
-              Prévia: <span className="font-medium text-indigo-300">{previewTitle}</span>
-            </p>
-          </div>
-
-          <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950/60 p-2.5">
-            <div className="flex items-center gap-2.5">
-              {editing.cover_path ? (
-                <img
-                  src={api.toAssetUrl(editing.cover_path)}
-                  alt="Capa da série"
-                  className="h-10 w-10 shrink-0 rounded-md border border-zinc-700 object-cover"
-                />
-              ) : (
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-dashed border-zinc-700 text-zinc-500">
-                  <ImagePlus className="w-4 h-4" />
-                </div>
-              )}
-
-              <input
-                type="url"
-                value={coverUrl}
-                onChange={(e) => setCoverUrl(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    handleDownloadCoverUrl();
-                  }
-                }}
-                placeholder="Cole a URL da imagem ou escolha um arquivo..."
-                className="flex-1 min-w-0 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-indigo-500 focus:outline-none"
-              />
-
-              {coverUrl.trim() ? (
-                <button
-                  type="button"
-                  onClick={handleDownloadCoverUrl}
-                  disabled={downloadingCover}
-                  className="rounded-md bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50 shrink-0"
-                >
-                  {downloadingCover ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Baixar"}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handlePickCover}
-                  disabled={downloadingCover}
-                  className="rounded-md bg-zinc-800 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50 shrink-0"
-                >
-                  Arquivo
-                </button>
-              )}
-
-              {editing.cover_path && (
-                <button
-                  type="button"
-                  onClick={() => updateEditing({ cover_path: "" }, true)}
-                  className="rounded-md p-1.5 text-zinc-400 hover:bg-rose-950 hover:text-rose-400 shrink-0"
-                  title="Remover foto"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {!isEditingExisting ? (
-            <p className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3 text-xs text-zinc-400">
-              Ao criar a série, o <strong className="text-indigo-300">Gemini</strong> gerará automaticamente a breve explicação do jogo, as hashtags fixas, as tags de busca do YouTube, o prompt de contexto e buscará a <strong className="text-indigo-300">imagem oficial na Steam</strong> (caso você não escolha uma capa). Depois você poderá editar qualquer campo clicando no lápis ao lado.
-            </p>
-          ) : (
+          {isEditingExisting && (
             <>
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-zinc-300">Padrão de Título</label>
+                <input
+                  type="text"
+                  value={editing.title_pattern}
+                  onChange={(e) => updateEditing({ title_pattern: e.target.value })}
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                />
+                <p className="text-xs text-zinc-400">
+                  Prévia: <span className="font-medium text-indigo-300">{previewTitle}</span>
+                </p>
+              </div>
+
+              <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950/60 p-2.5">
+                <div className="flex items-center gap-2.5">
+                  {editing.cover_path ? (
+                    <img
+                      src={api.toAssetUrl(editing.cover_path)}
+                      alt="Capa da série"
+                      className="h-10 w-10 shrink-0 rounded-md border border-zinc-700 object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-dashed border-zinc-700 text-zinc-500">
+                      <ImagePlus className="w-4 h-4" />
+                    </div>
+                  )}
+
+                  <input
+                    type="url"
+                    value={coverUrl}
+                    onChange={(e) => setCoverUrl(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleDownloadCoverUrl();
+                      }
+                    }}
+                    placeholder="Cole a URL da imagem ou escolha um arquivo..."
+                    className="flex-1 min-w-0 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                  />
+
+                  {coverUrl.trim() ? (
+                    <button
+                      type="button"
+                      onClick={handleDownloadCoverUrl}
+                      disabled={downloadingCover}
+                      className="rounded-md bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50 shrink-0"
+                    >
+                      {downloadingCover ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Baixar"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handlePickCover}
+                      disabled={downloadingCover}
+                      className="rounded-md bg-zinc-800 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50 shrink-0"
+                    >
+                      Arquivo
+                    </button>
+                  )}
+
+                  {editing.cover_path && (
+                    <button
+                      type="button"
+                      onClick={() => updateEditing({ cover_path: "" }, true)}
+                      className="rounded-md p-1.5 text-zinc-400 hover:bg-rose-950 hover:text-rose-400 shrink-0"
+                      title="Remover foto"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-zinc-300">
                   Breve explicação sobre o jogo (usada na descrição do YouTube)
