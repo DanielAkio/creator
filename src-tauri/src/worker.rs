@@ -179,7 +179,9 @@ pub struct SeoRequest {
     #[serde(default)]
     pub series_hashtags: String,
     pub extra_instructions: Option<String>,
-    pub custom_prompt: Option<String>,
+    pub custom_prompt_title: Option<String>,
+    pub custom_prompt_description: Option<String>,
+    pub custom_prompt_moments: Option<String>,
 }
 
 pub fn run_gemini_seo(api_key: &str, req: &SeoRequest) -> Result<Value, String> {

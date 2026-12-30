@@ -86,7 +86,9 @@ def main() -> None:
                 game_summary=req.get("game_summary", ""),
                 series_hashtags=req.get("series_hashtags", ""),
                 extra_instructions=req.get("extra_instructions"),
-                custom_prompt=req.get("custom_prompt"),
+                custom_prompt_title=req.get("custom_prompt_title"),
+                custom_prompt_description=req.get("custom_prompt_description"),
+                custom_prompt_moments=req.get("custom_prompt_moments"),
             )
             emit_json({"type": "done", "data": result})
 

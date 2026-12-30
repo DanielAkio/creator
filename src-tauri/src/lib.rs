@@ -14,8 +14,8 @@ use config::{
 };
 use media::{
     episode_creator_dir, extract_frame_strip, extract_video_clip, extract_video_frame,
-    no_window_command, prepare_audio_preview_clip, probe_media, MediaInfo, StripFrame,
-    VideoClipInfo,
+    media_file_stem, no_window_command, prepare_audio_preview_clip, probe_media, MediaInfo,
+    StripFrame, VideoClipInfo,
 };
 use serde_json::Value;
 use std::fs;
@@ -80,67 +80,69 @@ fn detect_image_ext_from_bytes(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
+fn save_series_cover_from_source(source_path: &str) -> Result<String, String> {
+    let trimmed = source_path.trim();
+    if trimmed.is_empty() {
+        return Err("Informe um arquivo ou URL de imagem.".to_string());
+    }
+
+    let covers_dir = series_covers_dir()?;
+
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        let tmp_path = covers_dir.join(format!("tmp_{}.bin", uuid::Uuid::new_v4()));
+        let out = no_window_command("curl.exe")
+            .args([
+                "-fsSL",
+                "--max-time",
+                "25",
+                "-A",
+                "Mozilla/5.0",
+                "-o",
+                tmp_path.to_str().ok_or("Caminho temporário inválido")?,
+                trimmed,
+            ])
+            .output()
+            .map_err(|e| format!("Erro ao baixar imagem: {e}"))?;
+
+        if !out.status.success() || !tmp_path.is_file() {
+            let _ = fs::remove_file(&tmp_path);
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("Falha ao baixar imagem da URL: {}", err.trim()));
+        }
+
+        let head = fs::read(&tmp_path).map_err(|e| format!("Erro ao ler imagem baixada: {e}"))?;
+        let Some(ext) = detect_image_ext_from_bytes(&head) else {
+            let _ = fs::remove_file(&tmp_path);
+            return Err("A URL informada não retornou uma imagem válida (PNG, JPG, WEBP ou GIF).".to_string());
+        };
+
+        let dest = covers_dir.join(format!("cover_{}.{}", uuid::Uuid::new_v4(), ext));
+        fs::rename(&tmp_path, &dest).map_err(|e| {
+            let _ = fs::remove_file(&tmp_path);
+            format!("Erro ao salvar capa baixada: {e}")
+        })?;
+        return Ok(dest.to_string_lossy().to_string());
+    }
+
+    let src = Path::new(trimmed);
+    if !src.is_file() {
+        return Err(format!("Imagem não encontrada: {trimmed}"));
+    }
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("jpg")
+        .to_lowercase();
+    let dest = covers_dir.join(format!("cover_{}.{}", uuid::Uuid::new_v4(), ext));
+    fs::copy(src, &dest).map_err(|e| format!("Erro ao copiar capa da série: {e}"))?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
 #[tauri::command]
 async fn save_series_cover_cmd(source_path: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let trimmed = source_path.trim();
-        if trimmed.is_empty() {
-            return Err("Informe um arquivo ou URL de imagem.".to_string());
-        }
-
-        let covers_dir = series_covers_dir()?;
-
-        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            let tmp_path = covers_dir.join(format!("tmp_{}.bin", uuid::Uuid::new_v4()));
-            let out = no_window_command("curl.exe")
-                .args([
-                    "-fsSL",
-                    "--max-time",
-                    "25",
-                    "-A",
-                    "Mozilla/5.0",
-                    "-o",
-                    tmp_path.to_str().ok_or("Caminho temporário inválido")?,
-                    trimmed,
-                ])
-                .output()
-                .map_err(|e| format!("Erro ao baixar imagem: {e}"))?;
-
-            if !out.status.success() || !tmp_path.is_file() {
-                let _ = fs::remove_file(&tmp_path);
-                let err = String::from_utf8_lossy(&out.stderr);
-                return Err(format!("Falha ao baixar imagem da URL: {}", err.trim()));
-            }
-
-            let head = fs::read(&tmp_path).map_err(|e| format!("Erro ao ler imagem baixada: {e}"))?;
-            let Some(ext) = detect_image_ext_from_bytes(&head) else {
-                let _ = fs::remove_file(&tmp_path);
-                return Err("A URL informada não retornou uma imagem válida (PNG, JPG, WEBP ou GIF).".to_string());
-            };
-
-            let dest = covers_dir.join(format!("cover_{}.{}", uuid::Uuid::new_v4(), ext));
-            fs::rename(&tmp_path, &dest).map_err(|e| {
-                let _ = fs::remove_file(&tmp_path);
-                format!("Erro ao salvar capa baixada: {e}")
-            })?;
-            return Ok(dest.to_string_lossy().to_string());
-        }
-
-        let src = Path::new(trimmed);
-        if !src.is_file() {
-            return Err(format!("Imagem não encontrada: {trimmed}"));
-        }
-        let ext = src
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("jpg")
-            .to_lowercase();
-        let dest = covers_dir.join(format!("cover_{}.{}", uuid::Uuid::new_v4(), ext));
-        fs::copy(src, &dest).map_err(|e| format!("Erro ao copiar capa da série: {e}"))?;
-        Ok(dest.to_string_lossy().to_string())
-    })
-    .await
-    .map_err(|e| format!("Erro interno salvando capa: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || save_series_cover_from_source(&source_path))
+        .await
+        .map_err(|e| format!("Erro interno salvando capa: {e}"))?
 }
 
 #[tauri::command]
@@ -278,161 +280,14 @@ fn save_frame_bytes_cmd(
     timestamp_sec: f64,
     bytes: Vec<u8>,
 ) -> Result<String, String> {
-    let dir = episode_creator_dir(&media_path)?.join("3_thumbnail").join("frames");
-    fs::create_dir_all(&dir).map_err(|e| format!("Erro ao criar pasta de frames: {e}"))?;
+    let dir = episode_creator_dir(&media_path)?;
+    fs::create_dir_all(&dir).map_err(|e| format!("Erro ao criar pasta .creator: {e}"))?;
 
+    let stem = media_file_stem(&media_path);
     let ts_cs = (timestamp_sec.max(0.0) * 100.0).round() as u64;
-    let out = dir.join(format!("selected_{ts_cs:08}.jpg"));
+    let out = dir.join(format!("{stem}_selected_{ts_cs:08}_thumbnail.jpg"));
     fs::write(&out, bytes).map_err(|e| format!("Erro ao salvar frame capturado: {e}"))?;
     Ok(out.to_string_lossy().to_string())
-}
-
-fn move_file_safe(src: &Path, dst: &Path) -> bool {
-    if !src.is_file() {
-        return false;
-    }
-    if let Some(parent) = dst.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if dst.exists() {
-        return false;
-    }
-    if fs::rename(src, dst).is_ok() {
-        return true;
-    }
-    if fs::copy(src, dst).is_ok() {
-        let _ = fs::remove_file(src);
-        return true;
-    }
-    false
-}
-
-/// Move automaticamente arquivos soltos antigos do mesmo vídeo para `<stem>_creator/`
-/// (separados por etapa: `1_transcricao/`, `2_seo/`, `3_thumbnail/frames/` e `3_thumbnail/`)
-/// e atualiza os caminhos dentro de `state.json`.
-#[tauri::command]
-fn organize_episode_files_cmd(media_path: String) -> Result<usize, String> {
-    let path = Path::new(&media_path);
-    let parent = path
-        .parent()
-        .ok_or_else(|| "Pasta do vídeo inválida.".to_string())?;
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("video");
-
-    let creator_dir = episode_creator_dir(&media_path)?;
-    let transcribe_dir = creator_dir.join("1_transcricao");
-    let thumb_dir = creator_dir.join("3_thumbnail");
-    let frames_dir = thumb_dir.join("frames");
-
-    let mut moved: usize = 0;
-    let mut path_replacements: Vec<(String, String)> = Vec::new();
-
-    // 0. Se existir pasta intermediária `<stem>_creator/`, renomeia para `creator/`
-    let legacy_stem_creator = parent.join(format!("{stem}_creator"));
-    if legacy_stem_creator.is_dir() && !creator_dir.exists() {
-        if fs::rename(&legacy_stem_creator, &creator_dir).is_ok() {
-            path_replacements.push((
-                legacy_stem_creator.to_string_lossy().to_string(),
-                creator_dir.to_string_lossy().to_string(),
-            ));
-            moved += 1;
-        }
-    }
-
-    // 1. Transcrições antigas soltas (<stem>_transcricao.txt ou <stem>_track*.txt)
-    let legacy_tr = parent.join(format!("{stem}_transcricao.txt"));
-    if legacy_tr.is_file() {
-        let dst = transcribe_dir.join("transcricao.txt");
-        if move_file_safe(&legacy_tr, &dst) {
-            moved += 1;
-        }
-    }
-    for t in 1..=6 {
-        let legacy_track = parent.join(format!("{stem}_track{t}.txt"));
-        if legacy_track.is_file() {
-            let dst = transcribe_dir.join(if transcribe_dir.join("transcricao.txt").exists() {
-                format!("track{t}.txt")
-            } else {
-                "transcricao.txt".to_string()
-            });
-            if move_file_safe(&legacy_track, &dst) {
-                moved += 1;
-            }
-        }
-    }
-
-    // 2. Pasta antiga `<stem>_frames/` -> `<stem>_creator/3_thumbnail/frames/`
-    let legacy_frames_dir = parent.join(format!("{stem}_frames"));
-    if legacy_frames_dir.is_dir() {
-        if let Ok(entries) = fs::read_dir(&legacy_frames_dir) {
-            for entry in entries.flatten() {
-                let src = entry.path();
-                if src.is_file() {
-                    if let Some(fname) = src.file_name() {
-                        let dst = frames_dir.join(fname);
-                        if move_file_safe(&src, &dst) {
-                            path_replacements.push((
-                                src.to_string_lossy().to_string(),
-                                dst.to_string_lossy().to_string(),
-                            ));
-                            moved += 1;
-                        }
-                    }
-                }
-            }
-        }
-        let _ = fs::remove_dir(&legacy_frames_dir);
-    }
-
-    // 3. Thumbnails antigas soltas (`<stem>_thumb_*.jpg` / `.png`) -> `<stem>_creator/3_thumbnail/`
-    let thumb_prefix = format!("{stem}_thumb_");
-    if let Ok(entries) = fs::read_dir(parent) {
-        for entry in entries.flatten() {
-            let src = entry.path();
-            if !src.is_file() {
-                continue;
-            }
-            if let Some(fname) = src.file_name().and_then(|n| n.to_str()) {
-                if let Some(rest) = fname.strip_prefix(&thumb_prefix) {
-                    let dst = thumb_dir.join(format!("thumb_{rest}"));
-                    if move_file_safe(&src, &dst) {
-                        path_replacements.push((
-                            src.to_string_lossy().to_string(),
-                            dst.to_string_lossy().to_string(),
-                        ));
-                        moved += 1;
-                    }
-                }
-            }
-        }
-    }
-
-    // 4. Estado antigo `<stem>_creator_state.json` -> `<stem>_creator/state.json`
-    let legacy_state = parent.join(format!("{stem}_creator_state.json"));
-    let new_state = creator_dir.join("state.json");
-    if legacy_state.is_file() && move_file_safe(&legacy_state, &new_state) {
-        moved += 1;
-    }
-
-    // Atualiza referências de caminho dentro de `state.json` se algum arquivo/pasta foi movido
-    if !path_replacements.is_empty() && new_state.is_file() {
-        if let Ok(mut content) = fs::read_to_string(&new_state) {
-            for (old_p, new_p) in &path_replacements {
-                let old_json = serde_json::to_string(old_p).unwrap_or_default();
-                let new_json = serde_json::to_string(new_p).unwrap_or_default();
-                let old_inner = old_json.trim_matches('"');
-                let new_inner = new_json.trim_matches('"');
-                if !old_inner.is_empty() && !new_inner.is_empty() {
-                    content = content.replace(old_inner, new_inner);
-                }
-            }
-            let _ = fs::write(&new_state, content);
-        }
-    }
-
-    Ok(moved)
 }
 
 #[tauri::command]
@@ -500,8 +355,14 @@ fn cancel_transcription_cmd(state: State<'_, WorkerState>) -> Result<(), String>
 async fn generate_youtube_seo_cmd(mut req: SeoRequest) -> Result<Value, String> {
     let data = load_app_data()?;
     let api_key = data.settings.gemini_api_key;
-    if req.custom_prompt.as_deref().unwrap_or("").trim().is_empty() {
-        req.custom_prompt = Some(data.settings.prompt_seo);
+    if req.custom_prompt_title.as_deref().unwrap_or("").trim().is_empty() {
+        req.custom_prompt_title = Some(data.settings.prompt_seo_title);
+    }
+    if req.custom_prompt_description.as_deref().unwrap_or("").trim().is_empty() {
+        req.custom_prompt_description = Some(data.settings.prompt_seo_description);
+    }
+    if req.custom_prompt_moments.as_deref().unwrap_or("").trim().is_empty() {
+        req.custom_prompt_moments = Some(data.settings.prompt_seo_moments);
     }
     tauri::async_runtime::spawn_blocking(move || run_gemini_seo(&api_key, &req))
         .await
@@ -534,7 +395,17 @@ async fn generate_series_info_cmd(game_name: String) -> Result<Value, String> {
     let model = data.settings.gemini_text_model;
     let custom_prompt = data.settings.prompt_series_info;
     tauri::async_runtime::spawn_blocking(move || {
-        run_generate_series_info(&api_key, &model, &game_name, Some(&custom_prompt))
+        let mut val = run_generate_series_info(&api_key, &model, &game_name, Some(&custom_prompt))?;
+        let cover_path = val
+            .get("cover_url")
+            .and_then(|v| v.as_str())
+            .filter(|u| !u.trim().is_empty())
+            .and_then(|u| save_series_cover_from_source(u).ok())
+            .unwrap_or_default();
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("cover_path".to_string(), Value::String(cover_path));
+        }
+        Ok(val)
     })
     .await
     .map_err(|e| format!("Erro interno gerando resumo do jogo: {e}"))?
@@ -601,7 +472,6 @@ pub fn run() {
             read_text_file_cmd,
             copy_file_cmd,
             save_frame_bytes_cmd,
-            organize_episode_files_cmd,
             open_path_cmd,
             start_transcription_cmd,
             cancel_transcription_cmd,

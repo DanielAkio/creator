@@ -61,8 +61,6 @@ export const api = {
     invoke<string>("copy_file_cmd", { source, destination }),
   saveFrameBytes: (mediaPath: string, timestampSec: number, bytes: number[]) =>
     invoke<string>("save_frame_bytes_cmd", { mediaPath, timestampSec, bytes }),
-  organizeEpisodeFiles: (mediaPath: string) =>
-    invoke<number>("organize_episode_files_cmd", { mediaPath }),
   prepareAudioPreview: (
     mediaPath: string,
     trackNumber: number,
@@ -124,10 +122,14 @@ export const api = {
     }),
 
   generateSeriesInfo: (gameName: string) =>
-    invoke<{ game_summary: string; hashtags: string; context_prompt: string }>(
-      "generate_series_info_cmd",
-      { gameName }
-    ),
+    invoke<{
+      game_summary: string;
+      hashtags: string;
+      youtube_tags: string;
+      context_prompt: string;
+      cover_url?: string;
+      cover_path?: string;
+    }>("generate_series_info_cmd", { gameName }),
 
   runAudioMaster: (req: {
     media_path: string;
@@ -262,26 +264,34 @@ export function formatTranscriptText(
     .join("\n");
 }
 
+export function mediaFileStem(mediaPath: string): string {
+  const idx = Math.max(mediaPath.lastIndexOf("\\"), mediaPath.lastIndexOf("/"));
+  const name = idx >= 0 ? mediaPath.slice(idx + 1) : mediaPath;
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  return stem || "video";
+}
+
 export function defaultEpisodeDir(mediaPath: string): string {
   const idx = Math.max(mediaPath.lastIndexOf("\\"), mediaPath.lastIndexOf("/"));
   const parent = idx >= 0 ? mediaPath.slice(0, idx) : ".";
-  return `${parent}\\creator`;
+  return `${parent}\\.creator`;
 }
 
 export function defaultTranscriptPath(mediaPath: string): string {
-  return `${defaultEpisodeDir(mediaPath)}\\1_transcricao\\transcricao.txt`;
+  return `${defaultEpisodeDir(mediaPath)}\\${mediaFileStem(mediaPath)}_transcricao.txt`;
 }
 
 export function defaultSeoTextPath(mediaPath: string): string {
-  return `${defaultEpisodeDir(mediaPath)}\\2_seo\\seo.txt`;
+  return `${defaultEpisodeDir(mediaPath)}\\${mediaFileStem(mediaPath)}_seo.txt`;
 }
 
 export function defaultEpisodeStatePath(mediaPath: string): string {
-  return `${defaultEpisodeDir(mediaPath)}\\state.json`;
+  return `${defaultEpisodeDir(mediaPath)}\\${mediaFileStem(mediaPath)}_state.json`;
 }
 
 export function defaultThumbnailPath(mediaPath: string, index: number): string {
-  return `${defaultEpisodeDir(mediaPath)}\\3_thumbnail\\thumb_${index}.jpg`;
+  return `${defaultEpisodeDir(mediaPath)}\\${mediaFileStem(mediaPath)}_thumbnail_${index}.jpg`;
 }
 
 export function parseTranscriptText(content: string): TranscriptSegment[] {

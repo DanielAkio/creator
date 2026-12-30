@@ -6,7 +6,9 @@ export interface AppSettings {
   default_mic_track: number;
   whisper_model: string;
   whisper_language: string;
-  prompt_seo: string;
+  prompt_seo_title: string;
+  prompt_seo_description: string;
+  prompt_seo_moments: string;
   prompt_thumbnail: string;
   prompt_series_info: string;
 }
@@ -17,7 +19,7 @@ export interface SeriesProfile {
   title_pattern: string;
   game_summary: string;
   hashtags: string;
-  last_episode: number;
+  youtube_tags: string;
   context_prompt: string;
   cover_path?: string;
 }
@@ -68,10 +70,9 @@ export interface HighlightMoment {
 
 export interface YoutubeSeoResult {
   titles: string[];
+  episode_summary?: string;
   description: string;
   hashtags: string[];
-  tags: string[];
-  tags_csv: string;
   highlight_moments: HighlightMoment[];
 }
 

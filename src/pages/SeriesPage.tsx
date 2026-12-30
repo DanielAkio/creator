@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Gamepad2, ImagePlus, Loader2, Pencil, Plus, Save, Sparkles, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, Copy, Gamepad2, ImagePlus, Loader2, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { api } from "../lib/tauri";
 import type { SeriesProfile } from "../types";
 
@@ -17,7 +17,7 @@ const EMPTY_PROFILE: SeriesProfile = {
   title_pattern: "{jogo} #{episodio} - {titulo}",
   game_summary: "",
   hashtags: "",
-  last_episode: 0,
+  youtube_tags: "",
   context_prompt: "",
   cover_path: "",
 };
@@ -36,26 +36,108 @@ export function SeriesPage({
   const [coverUrl, setCoverUrl] = useState("");
   const [downloadingCover, setDownloadingCover] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [copiedTags, setCopiedTags] = useState(false);
+  const [autoSaveState, setAutoSaveState] = useState<"idle" | "saving" | "saved">("idle");
+
+  const dirtyRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
+  const editingRef = useRef<SeriesProfile>(editing);
+  editingRef.current = editing;
 
   const isEditingExisting = Boolean(editing.id);
 
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+    };
+  }, []);
+
   const previewTitle = editing.title_pattern
     .replace("{jogo}", editing.game_name || "Nome do Jogo")
-    .replace("{episodio}", String((editing.last_episode || 0) + 1))
+    .replace("{episodio}", "1")
     .replace("{titulo}", "Começando a aventura");
 
+  const persistExistingProfile = async (profile: SeriesProfile) => {
+    const gameName = profile.game_name.trim();
+    if (!profile.id || !gameName) return;
+    setAutoSaveState("saving");
+    setAiError(null);
+    try {
+      const normalized: SeriesProfile = {
+        ...profile,
+        game_name: gameName,
+        title_pattern: profile.title_pattern.trim() || "{jogo} #{episodio} - {titulo}",
+      };
+      const data = await api.upsertSeries(normalized);
+      onUpdated(data.series);
+      dirtyRef.current = false;
+      setAutoSaveState("saved");
+    } catch (err) {
+      setAutoSaveState("idle");
+      setAiError(String(err));
+    }
+  };
+
+  const updateEditing = (patch: Partial<SeriesProfile>, immediate = false) => {
+    const next = { ...editingRef.current, ...patch };
+    editingRef.current = next;
+    setEditing(next);
+
+    if (!next.id) return;
+    dirtyRef.current = true;
+    setAutoSaveState("idle");
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (immediate) {
+      void persistExistingProfile(next);
+    } else {
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        void persistExistingProfile(editingRef.current);
+      }, 400);
+    }
+  };
+
+  const handleCloseModal = () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (isEditingExisting && dirtyRef.current && editingRef.current.game_name.trim()) {
+      void persistExistingProfile(editingRef.current);
+    }
+    setAutoSaveState("idle");
+    setFormOpen(false);
+  };
+
   const handleAutoFillWithGemini = async () => {
-    if (!editing.game_name.trim()) return;
+    const current = editingRef.current;
+    if (!current.game_name.trim()) return;
     setGeneratingInfo(true);
     setAiError(null);
     try {
-      const info = await api.generateSeriesInfo(editing.game_name.trim());
-      setEditing((prev) => ({
-        ...prev,
-        game_summary: info.game_summary || prev.game_summary,
-        hashtags: info.hashtags || prev.hashtags,
-        context_prompt: info.context_prompt || prev.context_prompt,
-      }));
+      const info = await api.generateSeriesInfo(current.game_name.trim());
+      const next: SeriesProfile = {
+        ...editingRef.current,
+        game_summary: info.game_summary || editingRef.current.game_summary,
+        hashtags: info.hashtags || editingRef.current.hashtags,
+        youtube_tags: info.youtube_tags || editingRef.current.youtube_tags,
+        context_prompt: info.context_prompt || editingRef.current.context_prompt,
+        cover_path: editingRef.current.cover_path || info.cover_path || "",
+      };
+      editingRef.current = next;
+      setEditing(next);
+      if (next.id) {
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        await persistExistingProfile(next);
+      }
     } catch (err) {
       setAiError(String(err));
     } finally {
@@ -63,35 +145,32 @@ export function SeriesPage({
     }
   };
 
-  const handleSave = async () => {
+  const handleCreateSeries = async () => {
     const gameName = editing.game_name.trim();
     if (!gameName) return;
     setSaving(true);
     setAiError(null);
     try {
-      let profileToSave: SeriesProfile = {
+      const info = await api.generateSeriesInfo(gameName);
+      const profileToSave: SeriesProfile = {
         ...editing,
         game_name: gameName,
         title_pattern: editing.title_pattern.trim() || "{jogo} #{episodio} - {titulo}",
+        game_summary: info.game_summary || "",
+        hashtags: info.hashtags || "",
+        youtube_tags: info.youtube_tags || "",
+        context_prompt: info.context_prompt || "",
+        cover_path: editing.cover_path || info.cover_path || "",
       };
-
-      // Ao criar uma nova série, gera automaticamente explicação, hashtags e contexto via Gemini
-      if (!isEditingExisting) {
-        const info = await api.generateSeriesInfo(gameName);
-        profileToSave = {
-          ...profileToSave,
-          game_summary: info.game_summary || "",
-          hashtags: info.hashtags || "",
-          context_prompt: info.context_prompt || "",
-        };
-      }
 
       const data = await api.upsertSeries(profileToSave);
       onUpdated(data.series);
-      if (!isEditingExisting && onSelectSeries && data.series.length > 0) {
+      if (onSelectSeries && data.series.length > 0) {
         onSelectSeries(data.series[data.series.length - 1]);
       }
       setEditing(EMPTY_PROFILE);
+      dirtyRef.current = false;
+      setAutoSaveState("idle");
       setFormOpen(false);
     } catch (err) {
       setAiError(String(err));
@@ -107,7 +186,7 @@ export function SeriesPage({
     setAiError(null);
     try {
       const saved = await api.saveSeriesCover(picked[0]);
-      setEditing((prev) => ({ ...prev, cover_path: saved }));
+      updateEditing({ cover_path: saved }, true);
     } catch (err) {
       setAiError(String(err));
     } finally {
@@ -122,7 +201,7 @@ export function SeriesPage({
     setAiError(null);
     try {
       const saved = await api.saveSeriesCover(url);
-      setEditing((prev) => ({ ...prev, cover_path: saved }));
+      updateEditing({ cover_path: saved }, true);
       setCoverUrl("");
     } catch (err) {
       setAiError(String(err));
@@ -231,7 +310,7 @@ export function SeriesPage({
                       </div>
                       {!compact && (
                         <div className="text-xs text-zinc-400 truncate">
-                          Último ep: #{item.last_episode} · {item.title_pattern}
+                          {item.title_pattern}
                         </div>
                       )}
                     </div>
@@ -241,6 +320,8 @@ export function SeriesPage({
                       type="button"
                       onClick={() => {
                         setEditing(item);
+                        dirtyRef.current = false;
+                        setAutoSaveState("idle");
                         setCoverUrl("");
                         setAiError(null);
                         setFormOpen(true);
@@ -269,6 +350,9 @@ export function SeriesPage({
                 {!compact && item.hashtags && (
                   <p className="mt-1 text-[11px] text-indigo-400 truncate">{item.hashtags}</p>
                 )}
+                {!compact && item.youtube_tags && (
+                  <p className="mt-0.5 text-[11px] text-emerald-400/90 truncate">{item.youtube_tags}</p>
+                )}
               </div>
               );
             })
@@ -279,17 +363,31 @@ export function SeriesPage({
       {formOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-          onClick={() => setFormOpen(false)}
+          onClick={handleCloseModal}
         >
           <div
             className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-zinc-700 bg-zinc-900 p-5 shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-base font-semibold text-white">
-                {isEditingExisting ? `Editar: ${editing.game_name}` : "Nova Série"}
-              </h3>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <h3 className="text-base font-semibold text-white truncate">
+                  {isEditingExisting ? `Editar: ${editing.game_name}` : "Nova Série"}
+                </h3>
+                {isEditingExisting && autoSaveState === "saving" && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-300 shrink-0">
+                    <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                    Salvando...
+                  </span>
+                )}
+                {isEditingExisting && autoSaveState === "saved" && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-950/60 border border-emerald-800/70 px-2 py-0.5 text-[10px] text-emerald-300 shrink-0">
+                    <Check className="w-2.5 h-2.5" />
+                    Salvo
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
                 {isEditingExisting && (
                   <button
                     type="button"
@@ -307,7 +405,7 @@ export function SeriesPage({
                 )}
                 <button
                   type="button"
-                  onClick={() => setFormOpen(false)}
+                  onClick={handleCloseModal}
                   className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
                 >
                   <X className="w-4 h-4" />
@@ -315,28 +413,15 @@ export function SeriesPage({
               </div>
             </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="md:col-span-2 space-y-1.5">
-              <label className="text-xs font-medium text-zinc-300">Nome do Jogo</label>
-              <input
-                type="text"
-                value={editing.game_name}
-                onChange={(e) => setEditing({ ...editing, game_name: e.target.value })}
-                placeholder="Ex: Queen's Domain"
-                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-indigo-500 focus:outline-none"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-zinc-300">Último Episódio Publicado</label>
-              <input
-                type="number"
-                min={0}
-                value={editing.last_episode}
-                onChange={(e) => setEditing({ ...editing, last_episode: Number(e.target.value) || 0 })}
-                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
-              />
-            </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-zinc-300">Nome do Jogo</label>
+            <input
+              type="text"
+              value={editing.game_name}
+              onChange={(e) => updateEditing({ game_name: e.target.value })}
+              placeholder="Ex: Queen's Domain"
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-indigo-500 focus:outline-none"
+            />
           </div>
 
           <div className="space-y-1.5">
@@ -344,7 +429,7 @@ export function SeriesPage({
             <input
               type="text"
               value={editing.title_pattern}
-              onChange={(e) => setEditing({ ...editing, title_pattern: e.target.value })}
+              onChange={(e) => updateEditing({ title_pattern: e.target.value })}
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-indigo-500 focus:outline-none"
             />
             <p className="text-xs text-zinc-400">
@@ -403,7 +488,7 @@ export function SeriesPage({
               {editing.cover_path && (
                 <button
                   type="button"
-                  onClick={() => setEditing({ ...editing, cover_path: "" })}
+                  onClick={() => updateEditing({ cover_path: "" }, true)}
                   className="rounded-md p-1.5 text-zinc-400 hover:bg-rose-950 hover:text-rose-400 shrink-0"
                   title="Remover foto"
                 >
@@ -415,7 +500,7 @@ export function SeriesPage({
 
           {!isEditingExisting ? (
             <p className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3 text-xs text-zinc-400">
-              Ao criar a série, o <strong className="text-indigo-300">Gemini</strong> gerará automaticamente a breve explicação do jogo, as hashtags fixas e o prompt de contexto. Depois você poderá editar qualquer campo clicando no lápis ao lado.
+              Ao criar a série, o <strong className="text-indigo-300">Gemini</strong> gerará automaticamente a breve explicação do jogo, as hashtags fixas, as tags de busca do YouTube, o prompt de contexto e buscará a <strong className="text-indigo-300">imagem oficial na Steam</strong> (caso você não escolha uma capa). Depois você poderá editar qualquer campo clicando no lápis ao lado.
             </p>
           ) : (
             <>
@@ -426,7 +511,7 @@ export function SeriesPage({
                 <textarea
                   rows={3}
                   value={editing.game_summary}
-                  onChange={(e) => setEditing({ ...editing, game_summary: e.target.value })}
+                  onChange={(e) => updateEditing({ game_summary: e.target.value })}
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-indigo-500 focus:outline-none"
                 />
               </div>
@@ -438,9 +523,41 @@ export function SeriesPage({
                 <input
                   type="text"
                   value={editing.hashtags || ""}
-                  onChange={(e) => setEditing({ ...editing, hashtags: e.target.value })}
+                  onChange={(e) => updateEditing({ hashtags: e.target.value })}
                   placeholder="Ex: #QueensDomain #GameplayPTBR #RPG #IndieGame"
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-zinc-300">
+                    Tags de busca do YouTube (da série) ({(editing.youtube_tags || "").length}/500)
+                  </label>
+                  <button
+                    type="button"
+                    disabled={!(editing.youtube_tags || "").trim()}
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(editing.youtube_tags || "");
+                      setCopiedTags(true);
+                      setTimeout(() => setCopiedTags(false), 1800);
+                    }}
+                    className="inline-flex items-center gap-1 rounded bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
+                  >
+                    {copiedTags ? (
+                      <Check className="w-3 h-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    {copiedTags ? "Copiado" : "Copiar"}
+                  </button>
+                </div>
+                <textarea
+                  rows={2}
+                  value={editing.youtube_tags || ""}
+                  onChange={(e) => updateEditing({ youtube_tags: e.target.value })}
+                  placeholder="Ex: Queen's Domain, gameplay pt-br, rpg, série..."
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-indigo-500 focus:outline-none"
                 />
               </div>
 
@@ -451,7 +568,7 @@ export function SeriesPage({
                 <input
                   type="text"
                   value={editing.context_prompt}
-                  onChange={(e) => setEditing({ ...editing, context_prompt: e.target.value })}
+                  onChange={(e) => updateEditing({ context_prompt: e.target.value })}
                   placeholder="Ex: nomes de NPCs, armas, bosses ou gírias do canal"
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-indigo-500 focus:outline-none"
                 />
@@ -465,27 +582,21 @@ export function SeriesPage({
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving || !editing.game_name.trim()}
-            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-          >
-            {saving ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : isEditingExisting ? (
-              <Save className="w-4 h-4" />
-            ) : (
-              <Sparkles className="w-4 h-4" />
-            )}
-            {saving
-              ? isEditingExisting
-                ? "Salvando..."
-                : "Gerando detalhes com Gemini..."
-              : isEditingExisting
-              ? "Atualizar Série"
-              : "Criar Série com Gemini"}
-          </button>
+          {!isEditingExisting && (
+            <button
+              type="button"
+              onClick={handleCreateSeries}
+              disabled={saving || !editing.game_name.trim()}
+              className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+            >
+              {saving ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Sparkles className="w-4 h-4" />
+              )}
+              {saving ? "Gerando detalhes com Gemini..." : "Criar Série com Gemini"}
+            </button>
+          )}
         </div>
       </div>
       )}

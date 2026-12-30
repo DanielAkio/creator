@@ -47,7 +47,7 @@ export default function App() {
   const [tab, setTab] = useState<TabId>("episode");
   const [appData, setAppData] = useState<AppData | null>(null);
   const [selectedSeriesId, setSelectedSeriesId] = useState("");
-  const [episodeNumber, setEpisodeNumber] = useState(1);
+  const [episodeNumber, setEpisodeNumber] = useState<number | null>(null);
   const [mediaInfo, setMediaInfo] = useState<MediaInfo | null>(null);
   const [segments, setSegments] = useState<TranscriptSegment[]>([]);
   const [seoResult, setSeoResult] = useState<YoutubeSeoResult | null>(null);
@@ -118,7 +118,7 @@ export default function App() {
       version: 1,
       media_path: mediaInfo.path,
       series_id: selectedSeriesId || undefined,
-      episode_number: episodeNumber,
+      episode_number: episodeNumber ?? undefined,
       segments,
       seo_result: seoResult,
       extracted_frames: extractedFrames,
@@ -159,9 +159,6 @@ export default function App() {
     setLoadingMedia(true);
     setMediaError(null);
     try {
-      // Organiza automaticamente arquivos soltos antigos deste vídeo em <stem>_creator/
-      await api.organizeEpisodeFiles(filePath).catch(() => 0);
-
       const info = await api.probeMedia(filePath);
 
       let loadedSegments: TranscriptSegment[] = [];
@@ -170,8 +167,8 @@ export default function App() {
       let loadedStrip: StripFrame[] = [];
       let loadedThumbs: ThumbnailResult[] = [];
       let loadedAudio: AudioMasterResult | null = null;
+      let loadedEpisodeNumber: number | null = null;
 
-      // 1. Tenta carregar o estado completo salvo anteriormente (_creator_state.json)
       try {
         const rawState = await api.readTextFile(defaultEpisodeStatePath(filePath));
         const parsedState = JSON.parse(rawState) as Partial<EpisodeProjectState>;
@@ -185,34 +182,19 @@ export default function App() {
           setSelectedSeriesId(parsedState.series_id);
         }
         if (typeof parsedState.episode_number === "number" && parsedState.episode_number >= 1) {
-          setEpisodeNumber(parsedState.episode_number);
+          loadedEpisodeNumber = parsedState.episode_number;
         }
       } catch {
-        // Sem arquivo de estado ainda; verifica se existe .txt de transcrição
+        // Sem arquivo de estado ainda
       }
 
-      // 2. Fallback para .txt de transcrição caso ainda não exista no JSON
       if (loadedSegments.length === 0) {
-        const micTrack = appData?.settings.default_mic_track ?? 3;
-        const candidates = [
-          defaultTranscriptPath(filePath),
-          filePath.replace(/\.[^.]+$/, `_track${micTrack}.txt`),
-          filePath.replace(/\.[^.]+$/, "_track3.txt"),
-          filePath.replace(/\.[^.]+$/, "_track2.txt"),
-          filePath.replace(/\.[^.]+$/, "_track1.txt"),
-        ];
-
-        for (const candidate of Array.from(new Set(candidates))) {
-          try {
-            const existingText = await api.readTextFile(candidate);
-            const parsed = parseTranscriptText(existingText);
-            if (parsed.length > 0) {
-              loadedSegments = parsed;
-              break;
-            }
-          } catch {
-            // arquivo não existe, tenta o próximo padrão
-          }
+        try {
+          const existingText = await api.readTextFile(defaultTranscriptPath(filePath));
+          const parsed = parseTranscriptText(existingText);
+          if (parsed.length > 0) loadedSegments = parsed;
+        } catch {
+          // Sem transcrição salva ainda
         }
       }
 
@@ -222,6 +204,7 @@ export default function App() {
       setStripFrames(loadedStrip);
       setThumbnails(loadedThumbs);
       setAudioResult(loadedAudio);
+      setEpisodeNumber(loadedEpisodeNumber);
       setMediaInfo(info);
       pendingAutoAudioPathRef.current = null;
     } catch (err) {
@@ -247,6 +230,7 @@ export default function App() {
     setStripFrames([]);
     setThumbnails([]);
     setAudioResult(null);
+    setEpisodeNumber(null);
     setMediaError(null);
     pendingAutoAudioPathRef.current = null;
   };
@@ -262,7 +246,6 @@ export default function App() {
       setAppData(data);
       if (data.series.length > 0) {
         setSelectedSeriesId(data.series[0].id);
-        setEpisodeNumber(data.series[0].last_episode + 1);
       }
     });
   }, []);
@@ -364,19 +347,6 @@ export default function App() {
                   <h1 className="text-xl font-bold text-white">Novo Vídeo</h1>
 
                   <div className="flex items-center gap-2.5">
-                    {activeSeries && (
-                      <div className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs">
-                        <span className="text-zinc-400">Ep #</span>
-                        <input
-                          type="number"
-                          min={1}
-                          value={episodeNumber}
-                          onChange={(e) => setEpisodeNumber(Number(e.target.value) || 1)}
-                          className="w-12 bg-transparent font-semibold text-white focus:outline-none"
-                        />
-                      </div>
-                    )}
-
                     <button
                       type="button"
                       onClick={handleSelectGlobalVideo}
@@ -406,7 +376,6 @@ export default function App() {
                   onSelectSeries={(profile) => {
                     if (profile) {
                       setSelectedSeriesId(profile.id);
-                      setEpisodeNumber(profile.last_episode + 1);
                     } else {
                       setSelectedSeriesId("");
                     }
@@ -461,8 +430,6 @@ export default function App() {
                     onChange={(e) => {
                       const id = e.target.value;
                       setSelectedSeriesId(id);
-                      const found = appData.series.find((s) => s.id === id);
-                      if (found) setEpisodeNumber(found.last_episode + 1);
                     }}
                     className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs font-medium text-zinc-100"
                   >
@@ -475,14 +442,35 @@ export default function App() {
                   </select>
 
                   {activeSeries && (
-                    <div className="flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs">
-                      <span className="text-zinc-400">Ep #</span>
+                    <div
+                      className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs ${
+                        episodeNumber === null
+                          ? "border-amber-500/70 bg-amber-950/20"
+                          : "border-zinc-700 bg-zinc-950"
+                      }`}
+                    >
+                      <span
+                        className={
+                          episodeNumber === null ? "text-amber-300" : "text-zinc-400"
+                        }
+                      >
+                        Ep #
+                      </span>
                       <input
                         type="number"
                         min={1}
-                        value={episodeNumber}
-                        onChange={(e) => setEpisodeNumber(Number(e.target.value) || 1)}
-                        className="w-11 bg-transparent font-semibold text-white focus:outline-none"
+                        value={episodeNumber ?? ""}
+                        placeholder="--"
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          if (!raw) {
+                            setEpisodeNumber(null);
+                            return;
+                          }
+                          const n = parseInt(raw, 10);
+                          setEpisodeNumber(Number.isFinite(n) && n >= 1 ? n : null);
+                        }}
+                        className="w-11 bg-transparent font-semibold text-white placeholder:text-zinc-500 focus:outline-none"
                       />
                     </div>
                   )}
@@ -540,9 +528,6 @@ export default function App() {
                       "",
                       "=== DESCRIÇÃO ===",
                       res.description,
-                      "",
-                      "=== TAGS ===",
-                      res.tags_csv,
                     ].join("\n");
                     api.saveTextFile(defaultSeoTextPath(mediaInfo.path), seoDoc).catch(() => {});
                   }
@@ -555,7 +540,7 @@ export default function App() {
                     onGoToSettings={() => setTab("settings")}
                     series={appData.series}
                     selectedSeriesId={selectedSeriesId}
-                    episodeNumber={activeSeries ? episodeNumber : 0}
+                    episodeNumber={activeSeries ? (episodeNumber ?? 0) : 0}
                     mediaInfo={mediaInfo}
                     seoResult={seoResult}
                     frames={extractedFrames}

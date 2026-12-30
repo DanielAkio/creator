@@ -251,18 +251,27 @@ pub fn episode_creator_dir(media_path: &str) -> Result<PathBuf, String> {
     let parent = path
         .parent()
         .ok_or_else(|| "Não foi possível determinar a pasta do vídeo.".to_string())?;
-    Ok(parent.join("creator"))
+    Ok(parent.join(".creator"))
+}
+
+pub fn media_file_stem(media_path: &str) -> String {
+    Path::new(media_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("video")
+        .to_string()
 }
 
 fn persistent_frames_dir(media_path: &str) -> Result<PathBuf, String> {
-    let dir = episode_creator_dir(media_path)?.join("3_thumbnail").join("frames");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Erro ao criar pasta de frames: {e}"))?;
+    let dir = episode_creator_dir(media_path)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Erro ao criar pasta .creator: {e}"))?;
     Ok(dir)
 }
 
-fn frame_file_for_timestamp(frames_dir: &Path, timestamp_sec: f64) -> PathBuf {
+fn frame_file_for_timestamp(creator_dir: &Path, stem: &str, timestamp_sec: f64) -> PathBuf {
     let ts_cs = (timestamp_sec.max(0.0) * 100.0).round() as u64;
-    frames_dir.join(format!("frame_{ts_cs:08}.jpg"))
+    creator_dir.join(format!("{stem}_frame_{ts_cs:08}_thumbnail.jpg"))
 }
 
 pub fn extract_video_frame(media_path: &str, timestamp_sec: f64) -> Result<PathBuf, String> {
@@ -271,8 +280,9 @@ pub fn extract_video_frame(media_path: &str, timestamp_sec: f64) -> Result<PathB
         return Err(format!("Arquivo de vídeo não encontrado: {media_path}"));
     }
 
-    let frames_dir = persistent_frames_dir(media_path)?;
-    let frame_path = frame_file_for_timestamp(&frames_dir, timestamp_sec);
+    let creator_dir = persistent_frames_dir(media_path)?;
+    let stem = media_file_stem(media_path);
+    let frame_path = frame_file_for_timestamp(&creator_dir, &stem, timestamp_sec);
     if frame_path.is_file() {
         return Ok(frame_path);
     }
@@ -332,12 +342,13 @@ pub fn extract_frame_strip(
     let expected_count = (duration_sec * rate).round() as usize;
 
     let frames_dir = persistent_frames_dir(media_path)?;
+    let stem = media_file_stem(media_path);
 
     // Verifica se todos os frames esperados já estão persistidos em disco (cache hit instantâneo!)
     let expected_slots: Vec<(f64, PathBuf)> = (0..expected_count)
         .map(|idx| {
             let ts = ((start_sec + idx as f64 * step) * 100.0).round() / 100.0;
-            let p = frame_file_for_timestamp(&frames_dir, ts);
+            let p = frame_file_for_timestamp(&frames_dir, &stem, ts);
             (ts, p)
         })
         .collect();
@@ -404,7 +415,7 @@ pub fn extract_frame_strip(
     let mut result = Vec::with_capacity(files.len());
     for (idx, src) in files.into_iter().enumerate() {
         let ts = ((start_sec + idx as f64 * step) * 100.0).round() / 100.0;
-        let dest = frame_file_for_timestamp(&frames_dir, ts);
+        let dest = frame_file_for_timestamp(&frames_dir, &stem, ts);
         if !dest.is_file() {
             if std::fs::rename(&src, &dest).is_err() {
                 let _ = std::fs::copy(&src, &dest);

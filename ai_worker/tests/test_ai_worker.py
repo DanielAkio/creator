@@ -7,11 +7,21 @@ from pathlib import Path
 
 import numpy as np
 
+from unittest.mock import MagicMock, patch
+
 from ai_worker.gemini_seo import (
-    YoutubeSeoOutput,
-    build_seo_prompt,
+    SeriesInfoOutput,
+    YoutubeDescriptionOutput,
+    YoutubeMomentsOutput,
+    YoutubeTitlesOutput,
+    build_seo_description_prompt,
+    build_seo_moments_prompt,
+    build_seo_title_prompt,
     clamp_youtube_tags,
     clean_hashtags,
+    generate_series_info,
+    generate_youtube_seo,
+    search_steam_cover_url,
 )
 from ai_worker.gemini_thumb import (
     YOUTUBE_HEIGHT,
@@ -24,6 +34,66 @@ from ai_worker.gemini_thumb import (
 from ai_worker.transcribe import load_wav_float32, register_nvidia_dll_paths, run_transcription
 
 
+def test_build_seo_prompts_include_context_and_standalone_rules() -> None:
+    transcript = "[00:01:12] Meu Deus, esse chefe me matou em um hit!"
+    title_prompt = build_seo_title_prompt(
+        transcript_text=transcript,
+        game_name="Queen's Domain",
+        episode_number=4,
+        title_pattern="{jogo} #{episodio} - {titulo}",
+        game_summary="Um RPG de ação desafiador.",
+        extra_instructions="Tom bem humorado.",
+    )
+    assert "Queen's Domain #4" in title_prompt
+    assert "Um RPG de ação desafiador." in title_prompt
+    assert "Tom bem humorado." in title_prompt
+    assert "[00:01:12]" in title_prompt
+
+    standalone_title_prompt = build_seo_title_prompt(
+        transcript_text=transcript,
+        game_name="Vídeo avulso",
+        episode_number=0,
+        title_pattern="{titulo}",
+        game_summary="",
+    )
+    assert "NÃO coloque número de episódio" in standalone_title_prompt
+
+    desc_prompt = build_seo_description_prompt(
+        transcript_text=transcript,
+        game_name="Queen's Domain",
+        episode_number=4,
+        game_summary="Um RPG de ação desafiador.",
+        extra_instructions="Foco no boss.",
+    )
+    assert "primeira pessoa" in desc_prompt
+    assert "Foco no boss." in desc_prompt
+    assert "[00:01:12]" in desc_prompt
+
+    moments_prompt = build_seo_moments_prompt(
+        transcript_text=transcript,
+        game_name="Queen's Domain",
+        episode_number=4,
+        game_summary="Um RPG de ação desafiador.",
+    )
+    assert "timestamp_seconds" in moments_prompt
+    assert "[00:01:12]" in moments_prompt
+
+    custom_desc = build_seo_description_prompt(
+        transcript_text=transcript,
+        game_name="Queen's Domain",
+        episode_number=0,
+        game_summary="Um RPG.",
+        custom_prompt="Resumo de {jogo} #{episodio}",
+    )
+    assert "(vídeo avulso, sem número de episódio)" in custom_desc
+    assert "[00:01:12]" in custom_desc
+
+
+def test_clean_hashtags_removes_malformed_hashes() -> None:
+    raw = ["# #QueensDomain", "#", "  gameplay ", "#queensdomain", "RPG_Ação"]
+    assert clean_hashtags(raw) == ["#QueensDomain", "#gameplay", "#RPG_Ação"]
+
+
 def test_clamp_youtube_tags_respects_limit_and_deduplicates() -> None:
     tags = ["#Gameplay", "gameplay", "Queen's Domain", "boss fight", "série pt-br"]
     clamped = clamp_youtube_tags(tags, max_chars=40)
@@ -32,45 +102,172 @@ def test_clamp_youtube_tags_respects_limit_and_deduplicates() -> None:
     assert len(", ".join(clamped)) <= 40
 
 
-def test_build_seo_prompt_includes_pattern_and_transcript() -> None:
-    prompt = build_seo_prompt(
-        transcript_text="[00:01:12] Meu Deus, esse chefe me matou em um hit!",
-        game_name="Queen's Domain",
-        episode_number=4,
-        title_pattern="{jogo} #{episodio} - {titulo}",
-        game_summary="Um RPG de ação desafiador.",
-        extra_instructions="Tom bem humorado.",
-    )
-    assert "Queen's Domain #4" in prompt
-    assert "Um RPG de ação desafiador." in prompt
-    assert "Tom bem humorado." in prompt
-    assert "[00:01:12]" in prompt
+def test_search_steam_cover_url_prefers_exact_app_and_header_image() -> None:
+    import json
 
-
-def test_clean_hashtags_removes_malformed_hashes() -> None:
-    raw = ["# #QueensDomain", "#", "  gameplay ", "#queensdomain", "RPG_Ação"]
-    assert clean_hashtags(raw) == ["#QueensDomain", "#gameplay", "#RPG_Ação"]
-
-
-def test_youtube_seo_schema_validation() -> None:
-    raw = {
-        "titles": ["Queen's Domain #4 - O chefe da caverna"],
-        "episode_summary": "Resumo do episódio.",
-        "tags": ["Queens Domain", "gameplay pt br"],
-        "highlight_moments": [
-            {
-                "timestamp_seconds": 72,
-                "timestamp_label": "00:01:12",
-                "reason": "Morte inesperada em 1 hit",
-                "thumb_text": "#04 UM HIT?!",
-                "recommended_expression": "chocado",
-            }
+    search_payload = {
+        "total": 3,
+        "items": [
+            {"type": "app", "name": "Hollow Knight - Official Soundtrack", "id": 598190},
+            {"type": "app", "name": "Hollow Knight", "id": 367520, "tiny_image": "https://example.com/tiny.jpg"},
+            {"type": "app", "name": "Hollow Knight: Silksong", "id": 1030300},
         ],
     }
-    parsed = YoutubeSeoOutput.model_validate(raw)
-    assert parsed.titles[0].startswith("Queen's Domain #4")
-    assert parsed.episode_summary == "Resumo do episódio."
-    assert parsed.highlight_moments[0].timestamp_seconds == 72
+    details_payload = {
+        "367520": {
+            "success": True,
+            "data": {"header_image": "https://shared.akamai.steamstatic.com/steam/apps/367520/header.jpg"},
+        }
+    }
+
+    class _FakeResp:
+        def __init__(self, body: dict) -> None:
+            self._data = json.dumps(body).encode("utf-8")
+
+        def read(self) -> bytes:
+            return self._data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=8.0):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        if "storesearch" in url:
+            return _FakeResp(search_payload)
+        if "appdetails?appids=367520" in url:
+            return _FakeResp(details_payload)
+        raise AssertionError(f"URL inesperada: {url}")
+
+    with patch("ai_worker.gemini_seo.urlopen", side_effect=fake_urlopen):
+        url = search_steam_cover_url("hollow knight")
+    assert url == "https://shared.akamai.steamstatic.com/steam/apps/367520/header.jpg"
+
+
+def test_generate_series_info_returns_summary_hashtags_tags_and_cover_url() -> None:
+    fake_client = MagicMock()
+    resp = MagicMock()
+    resp.parsed = SeriesInfoOutput(
+        game_summary="Um metroidvania desafiador e atmosférico.",
+        hashtags=["#HollowKnight", "GameplayPTBR", "#hollowknight", "#Metroidvania"],
+        youtube_tags=["#Hollow Knight", "hollow knight", "gameplay pt-br", "metroidvania", "indie"],
+        context_prompt="Hollow Knight, Hallownest, Pale King, Hornet",
+    )
+    fake_client.models.generate_content.return_value = resp
+
+    with (
+        patch("google.genai.Client", return_value=fake_client),
+        patch(
+            "ai_worker.gemini_seo.search_steam_cover_url",
+            return_value="https://shared.akamai.steamstatic.com/steam/apps/367520/header.jpg",
+        ),
+    ):
+        result = generate_series_info(
+            api_key="test-key",
+            model="gemini-4-hydrogen",
+            game_name="Hollow Knight",
+        )
+
+    assert result["game_summary"] == "Um metroidvania desafiador e atmosférico."
+    assert result["hashtags"] == "#HollowKnight #GameplayPTBR #Metroidvania"
+    assert result["youtube_tags"] == "Hollow Knight, gameplay pt-br, metroidvania, indie"
+    assert len(result["youtube_tags"]) <= 480
+    assert result["context_prompt"] == "Hollow Knight, Hallownest, Pale King, Hornet"
+    assert result["cover_url"] == "https://shared.akamai.steamstatic.com/steam/apps/367520/header.jpg"
+
+
+def test_youtube_seo_schemas_validation() -> None:
+    titles_parsed = YoutubeTitlesOutput.model_validate(
+        {"titles": ["Queen's Domain #4 - O chefe da caverna"]}
+    )
+    assert titles_parsed.titles[0].startswith("Queen's Domain #4")
+
+    desc_parsed = YoutubeDescriptionOutput.model_validate(
+        {"episode_summary": "Resumo do episódio."}
+    )
+    assert desc_parsed.episode_summary == "Resumo do episódio."
+
+    moments_parsed = YoutubeMomentsOutput.model_validate(
+        {
+            "highlight_moments": [
+                {
+                    "timestamp_seconds": 72,
+                    "timestamp_label": "00:01:12",
+                    "reason": "Morte inesperada em 1 hit",
+                    "thumb_text": "#04 UM HIT?!",
+                    "recommended_expression": "chocado",
+                }
+            ]
+        }
+    )
+    assert moments_parsed.highlight_moments[0].timestamp_seconds == 72
+
+
+def test_generate_youtube_seo_runs_three_separate_calls_and_omits_tags() -> None:
+    seen_schemas: list[type] = []
+
+    def fake_generate_content(*, model, contents, config):
+        schema = config.response_schema
+        seen_schemas.append(schema)
+        resp = MagicMock()
+        if schema is YoutubeTitlesOutput:
+            resp.parsed = YoutubeTitlesOutput(titles=["Queen's Domain #4 - Chefe difícil"])
+        elif schema is YoutubeDescriptionOutput:
+            resp.parsed = YoutubeDescriptionOutput(
+                episode_summary="Enfrentei o chefe da caverna e quase venci de primeira."
+            )
+        elif schema is YoutubeMomentsOutput:
+            resp.parsed = YoutubeMomentsOutput(
+                highlight_moments=[
+                    {
+                        "timestamp_seconds": 72,
+                        "timestamp_label": "00:01:12",
+                        "reason": "Morte em 1 hit",
+                        "thumb_text": "UM HIT?!",
+                        "recommended_expression": "chocado",
+                    }
+                ]
+            )
+        else:
+            raise AssertionError(f"Schema inesperado: {schema}")
+        return resp
+
+    fake_client = MagicMock()
+    fake_client.models.generate_content.side_effect = fake_generate_content
+
+    with patch("google.genai.Client", return_value=fake_client):
+        result = generate_youtube_seo(
+            api_key="test-key",
+            model="gemini-4-hydrogen",
+            transcript_text="[00:01:12] Morri em um hit!",
+            game_name="Queen's Domain",
+            episode_number=4,
+            title_pattern="{jogo} #{episodio} - {titulo}",
+            game_summary="Um RPG de ação desafiador.",
+            series_hashtags="#QueensDomain gameplay #RPG #QueensDomain",
+            custom_prompt_title="TITULO {jogo} {episodio}",
+            custom_prompt_description="DESC {jogo} {episodio}",
+            custom_prompt_moments="MOMENTOS {jogo} {episodio}",
+        )
+
+    assert len(seen_schemas) == 3
+    assert set(seen_schemas) == {
+        YoutubeTitlesOutput,
+        YoutubeDescriptionOutput,
+        YoutubeMomentsOutput,
+    }
+    assert result["titles"] == ["Queen's Domain #4 - Chefe difícil"]
+    assert result["description"] == (
+        "Um RPG de ação desafiador.\n\n"
+        "Enfrentei o chefe da caverna e quase venci de primeira.\n\n"
+        "#QueensDomain #gameplay #RPG"
+    )
+    assert result["hashtags"] == ["#QueensDomain", "#gameplay", "#RPG"]
+    assert len(result["highlight_moments"]) == 1
+    assert "tags" not in result
+    assert "tags_csv" not in result
 
 
 def test_gpu_whisper_end_to_end(tmp_path: Path) -> None:

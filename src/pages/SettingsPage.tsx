@@ -16,20 +16,56 @@ import {
 import { api } from "../lib/tauri";
 import type { AppSettings } from "../types";
 
-const DEFAULT_PROMPT_SEO = `Você é um estrategista especialista em crescimento e métricas do YouTube (CTR, retenção e SEO) para canais de gameplay em português do Brasil.
+const DEFAULT_PROMPT_SEO_TITLE = `Você é um estrategista especialista em crescimento e CTR do YouTube para canais de gameplay em português do Brasil.
 
-### Contexto da Série
+### Contexto do Vídeo
 - Nome do jogo: {jogo}
 - Número do episódio: #{episodio}
 - Padrão obrigatório de título: {padrao_titulo}
 - Breve explicação base sobre o jogo: {resumo_jogo}
 - Instruções adicionais do criador: {instrucoes_extras}
 
-### Regras Obrigatórias
-1. **Títulos (10 opções variadas)**: TODOS devem seguir EXATAMENTE o padrão da série informado acima. Gere 10 sugestões bem distintas entre si, explorando diferentes momentos/ângulos do episódio (exploração, chefes, descobertas, perrengues, progresso). A parte do título curto deve ter 2 a 4 palavras, ser direta, natural e descritiva — SEM exageros, SEM clickbait, SEM tudo em MAIÚSCULAS e SEM exclamações exageradas.
-2. **Resumo do Episódio (episode_summary)**: Escreva apenas 2 a 3 frases curtas em **primeira pessoa** (como se fosse o próprio criador falando com o público: "Neste episódio começamos...", "Exploramos...", "Enfrentei...", "Descobrimos..."). **NUNCA escreva em terceira pessoa e NUNCA cite o nome do criador** (nunca diga "Daniel...", "o criador...", "o jogador..."). Não repita a explicação do jogo e não entregue todos os spoilers; a explicação do jogo e as hashtags da série serão anexadas automaticamente.
-3. **Tags**: 12 a 20 tags fortes para busca no YouTube (nome do jogo, variações em PT-BR, gameplay, série, gênero, elementos citados no episódio), totalizando no máximo 480 caracteres.
-4. **Momentos Marcantes (3 sugestões para a Miniatura)**: Aqui sim capriche no apelo visual e no CTR! Escolha 3 momentos de maior emoção/humor/tensão usando os timestamps reais da transcrição, sugerindo para cada um um texto curtíssimo e chamativo (2–4 palavras) para a miniatura e a expressão facial ideal do criador.
+### Regras Obrigatórias para Títulos (10 opções variadas)
+1. TODOS os 10 títulos devem seguir EXATAMENTE o padrão informado acima.
+2. Explore 10 ângulos realmente distintos do episódio (exploração, chefes, descobertas, perrengues, progresso, escolhas, sustos, humor).
+3. A parte do título curto deve ter 2 a 4 palavras, ser direta, natural e descritiva — SEM exageros, SEM clickbait, SEM tudo em MAIÚSCULAS e SEM pontos de exclamação exagerados.
+4. Evite repetir a mesma estrutura ou palavras-chave em vários títulos.
+
+### Transcrição do Microfone do Episódio
+{transcricao}`;
+
+const DEFAULT_PROMPT_SEO_DESCRIPTION = `Você é um roteirista especialista em descrições naturais e otimizadas para YouTube em canais de gameplay em português do Brasil.
+
+### Contexto do Vídeo
+- Nome do jogo: {jogo}
+- Número do episódio: #{episodio}
+- Explicação base do jogo (já será adicionada antes do seu texto): {resumo_jogo}
+- Instruções adicionais do criador: {instrucoes_extras}
+
+### Regras Obrigatórias para a Descrição do Episódio (\`episode_summary\`)
+1. Escreva apenas 2 a 3 frases curtas, envolventes e naturais resumindo exclusivamente o que aconteceu neste episódio.
+2. Escreva SEMPRE em **primeira pessoa** (como se fosse o próprio criador falando com o público: 'Neste episódio começamos...', 'Exploramos...', 'Enfrentei...', 'Descobrimos...').
+3. **NUNCA escreva em terceira pessoa e NUNCA cite o nome do criador** (ex: nunca diga 'Daniel...', 'o criador...', 'o jogador...').
+4. NÃO repita a explicação base do jogo e NÃO inclua hashtags — ambos são anexados automaticamente pela Série.
+5. NÃO entregue os grandes spoilers do final do episódio; crie curiosidade na medida certa.
+
+### Transcrição do Microfone do Episódio
+{transcricao}`;
+
+const DEFAULT_PROMPT_SEO_MOMENTS = `Você é um diretor de thumbnails especialista em CTR e retenção visual no YouTube para canais de gameplay em português do Brasil.
+
+### Contexto do Vídeo
+- Nome do jogo: {jogo}
+- Número do episódio: #{episodio}
+- Breve explicação base sobre o jogo: {resumo_jogo}
+- Instruções adicionais do criador: {instrucoes_extras}
+
+### Regras Obrigatórias para Momentos Marcantes (3 sugestões)
+1. Analise a transcrição e escolha exatamente **3 momentos** de maior emoção, humor, tensão, susto, descoberta ou luta contra chefe.
+2. Use os timestamps reais (\`timestamp_seconds\` e \`timestamp_label\` no formato \`HH:MM:SS\`) exatamente onde esses momentos ocorrem na transcrição.
+3. Priorize momentos que rendam uma boa imagem visual na tela do jogo (chefes, inimigos marcantes, situações absurdas, vitórias, mortes inesperadas).
+4. Para cada momento, sugira um \`thumb_text\` curtíssimo e chamativo (2 a 4 palavras) e a \`recommended_expression\` ideal para o rosto do criador (ex: chocado, rindo muito, tenso).
+5. Distribua os 3 momentos ao longo do episódio sempre que possível.
 
 ### Transcrição do Microfone do Episódio
 {transcricao}`;
@@ -51,7 +87,8 @@ const DEFAULT_PROMPT_THUMBNAIL = `Crie uma fotografia/arte cinematográfica mini
 const DEFAULT_PROMPT_SERIES_INFO = `Pesquise sobre o jogo '{jogo}' e responda em português do Brasil:
 1. Uma explicação bem curta e atraente (1 a 2 frases) sobre o que é o jogo, pronta para ir na descrição de todos os episódios da série no YouTube.
 2. De 3 a 5 hashtags fixas para toda a série (sem espaços, começando com #, ex: #NomeDoJogo #GameplayPTBR #RPG).
-3. Uma lista concisa de termos, nomes próprios, gênero e palavras-chave do jogo (separados por vírgula) para ajudar na transcrição automática (Whisper) e SEO.`;
+3. De 15 a 25 tags fortes de busca para o YouTube (nome do jogo, variações em PT-BR, gameplay, série, gênero, mecânicas e termos relacionados), totalizando no máximo 480 caracteres.
+4. Uma lista concisa de termos, nomes próprios, gênero e palavras-chave do jogo (separados por vírgula) para ajudar na transcrição automática (Whisper) e SEO.`;
 
 interface Props {
   settings: AppSettings;
@@ -358,15 +395,15 @@ export function SettingsPage({
           <span>Prompts do Gemini (Editáveis)</span>
         </div>
 
-        {/* Prompt SEO */}
+        {/* 1. Prompt Títulos */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <label className="text-xs font-semibold text-zinc-200">
-              1. Prompt de YouTube SEO (Títulos, Descrição, Hashtags, Tags e Momentos)
+              1. Prompt de Títulos (YouTube SEO)
             </label>
             <button
               type="button"
-              onClick={() => setForm({ ...form, prompt_seo: DEFAULT_PROMPT_SEO })}
+              onClick={() => setForm({ ...form, prompt_seo_title: DEFAULT_PROMPT_SEO_TITLE })}
               className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
             >
               <RotateCcw className="w-3 h-3" />
@@ -374,9 +411,9 @@ export function SettingsPage({
             </button>
           </div>
           <textarea
-            rows={10}
-            value={form.prompt_seo || DEFAULT_PROMPT_SEO}
-            onChange={(e) => setForm({ ...form, prompt_seo: e.target.value })}
+            rows={8}
+            value={form.prompt_seo_title || DEFAULT_PROMPT_SEO_TITLE}
+            onChange={(e) => setForm({ ...form, prompt_seo_title: e.target.value })}
             className="w-full rounded-lg border border-zinc-700 bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-200 focus:border-indigo-500 focus:outline-none"
           />
           <p className="text-[11px] text-zinc-500">
@@ -386,11 +423,69 @@ export function SettingsPage({
           </p>
         </div>
 
-        {/* Prompt Thumbnail */}
+        {/* 2. Prompt Descrição */}
         <div className="space-y-1.5 border-t border-zinc-800 pt-4">
           <div className="flex items-center justify-between gap-2">
             <label className="text-xs font-semibold text-zinc-200">
-              2. Prompt de Miniatura / Thumbnail (Nano Banana)
+              2. Prompt de Descrição do Episódio (YouTube SEO)
+            </label>
+            <button
+              type="button"
+              onClick={() =>
+                setForm({ ...form, prompt_seo_description: DEFAULT_PROMPT_SEO_DESCRIPTION })
+              }
+              className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Restaurar padrão
+            </button>
+          </div>
+          <textarea
+            rows={8}
+            value={form.prompt_seo_description || DEFAULT_PROMPT_SEO_DESCRIPTION}
+            onChange={(e) => setForm({ ...form, prompt_seo_description: e.target.value })}
+            className="w-full rounded-lg border border-zinc-700 bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-200 focus:border-indigo-500 focus:outline-none"
+          />
+          <p className="text-[11px] text-zinc-500">
+            Variáveis disponíveis: <code>{"{jogo}"}</code>, <code>{"{episodio}"}</code>,{" "}
+            <code>{"{resumo_jogo}"}</code>, <code>{"{instrucoes_extras}"}</code>,{" "}
+            <code>{"{transcricao}"}</code>
+          </p>
+        </div>
+
+        {/* 3. Prompt Momentos Marcantes */}
+        <div className="space-y-1.5 border-t border-zinc-800 pt-4">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-xs font-semibold text-zinc-200">
+              3. Prompt de Momentos Marcantes (Thumbnail)
+            </label>
+            <button
+              type="button"
+              onClick={() => setForm({ ...form, prompt_seo_moments: DEFAULT_PROMPT_SEO_MOMENTS })}
+              className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Restaurar padrão
+            </button>
+          </div>
+          <textarea
+            rows={8}
+            value={form.prompt_seo_moments || DEFAULT_PROMPT_SEO_MOMENTS}
+            onChange={(e) => setForm({ ...form, prompt_seo_moments: e.target.value })}
+            className="w-full rounded-lg border border-zinc-700 bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-200 focus:border-indigo-500 focus:outline-none"
+          />
+          <p className="text-[11px] text-zinc-500">
+            Variáveis disponíveis: <code>{"{jogo}"}</code>, <code>{"{episodio}"}</code>,{" "}
+            <code>{"{resumo_jogo}"}</code>, <code>{"{instrucoes_extras}"}</code>,{" "}
+            <code>{"{transcricao}"}</code>
+          </p>
+        </div>
+
+        {/* 4. Prompt Thumbnail */}
+        <div className="space-y-1.5 border-t border-zinc-800 pt-4">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-xs font-semibold text-zinc-200">
+              4. Prompt de Miniatura / Thumbnail (Nano Banana)
             </label>
             <button
               type="button"
@@ -414,11 +509,11 @@ export function SettingsPage({
           </p>
         </div>
 
-        {/* Prompt Resumo da Série */}
+        {/* 5. Prompt Resumo da Série */}
         <div className="space-y-1.5 border-t border-zinc-800 pt-4">
           <div className="flex items-center justify-between gap-2">
             <label className="text-xs font-semibold text-zinc-200">
-              3. Prompt de Resumo Automático da Série (aba Séries)
+              5. Prompt de Resumo Automático da Série (aba Séries)
             </label>
             <button
               type="button"

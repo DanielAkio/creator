@@ -23,7 +23,7 @@ interface Props {
   settings: AppSettings;
   series: SeriesProfile[];
   selectedSeriesId: string;
-  episodeNumber: number;
+  episodeNumber: number | null;
   segments: TranscriptSegment[];
   transcribeBusy?: boolean;
   seoResult: YoutubeSeoResult | null;
@@ -57,11 +57,18 @@ export function YoutubeSeoPage({
     setTimeout(() => setCopiedKey(null), 1800);
   };
 
-  const canGenerateSeo = !transcribeBusy && effectiveTranscript.trim().length > 0;
+  const needsEpisodeNumber =
+    Boolean(activeSeries) && (!episodeNumber || episodeNumber < 1);
+  const canGenerateSeo =
+    !transcribeBusy && !needsEpisodeNumber && effectiveTranscript.trim().length > 0;
 
   const handleGenerate = async () => {
-    if (!canGenerateSeo) {
+    if (transcribeBusy || effectiveTranscript.trim().length === 0) {
       setError("Aguarde a transcrição finalizar completamente antes de gerar o SEO.");
+      return;
+    }
+    if (needsEpisodeNumber) {
+      setError("Preencha o número do episódio (Ep #) no topo antes de gerar o SEO.");
       return;
     }
     setLoading(true);
@@ -71,7 +78,7 @@ export function YoutubeSeoPage({
         model: settings.gemini_text_model || "gemini-4-hydrogen",
         transcript_text: effectiveTranscript,
         game_name: activeSeries?.game_name || "Vídeo avulso",
-        episode_number: activeSeries ? episodeNumber : 0,
+        episode_number: activeSeries ? (episodeNumber as number) : 0,
         title_pattern: activeSeries
           ? activeSeries.title_pattern || "{jogo} #{episodio} - {titulo}"
           : "{titulo}",
@@ -92,14 +99,16 @@ export function YoutubeSeoPage({
   const isDone = !loading && seoResult !== null;
   const progressPct = loading ? 65 : isDone ? 100 : 0;
   const statusText = loading
-    ? "Gerando títulos, descrição, tags e momentos no Gemini..."
+    ? "Gerando títulos, descrição e momentos no Gemini..."
     : transcribeBusy
       ? "Bloqueado: aguardando finalizar a transcrição..."
-      : isDone
-        ? `${seoResult.titles.length} títulos · ${seoResult.tags.length} tags prontos.`
-        : segments.length > 0
-          ? `Transcrição finalizada (${segments.length} trechos). Clique em Gerar.`
-          : "Aguardando transcrição do episódio...";
+      : needsEpisodeNumber
+        ? "Preencha o número do episódio (Ep #) no topo antes de gerar o SEO."
+        : isDone
+          ? `${seoResult.titles.length} títulos · descrição · ${seoResult.highlight_moments?.length ?? 0} momentos prontos.`
+          : segments.length > 0
+            ? `Transcrição finalizada (${segments.length} trechos). Clique em Gerar.`
+            : "Aguardando transcrição do episódio...";
 
   return (
     <section className="flex flex-col rounded-xl border border-zinc-800 bg-zinc-900/70 p-4 space-y-3.5">
@@ -137,9 +146,11 @@ export function YoutubeSeoPage({
               ? "Gerando..."
               : transcribeBusy
                 ? "Aguardando transcrição..."
-                : isDone
-                  ? "Regenerar"
-                  : "Gerar SEO"}
+                : needsEpisodeNumber
+                  ? "Informe o Ep #"
+                  : isDone
+                    ? "Regenerar"
+                    : "Gerar SEO"}
           </button>
         </div>
       </div>
@@ -243,41 +254,50 @@ export function YoutubeSeoPage({
                 </pre>
               </div>
 
-              {/* Tags */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-300">
-                    <Tag className="w-3.5 h-3.5 text-emerald-400" />
-                    Tags ({seoResult.tags_csv.length}/500)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy("tags", seoResult.tags_csv)}
-                    className="inline-flex items-center gap-1 rounded bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700"
-                  >
-                    {copiedKey === "tags" ? (
-                      <Check className="w-3 h-3 text-emerald-400" />
-                    ) : (
-                      <Copy className="w-3 h-3" />
-                    )}
-                    {copiedKey === "tags" ? "Copiado" : "Copiar tags"}
-                  </button>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {seoResult.tags.map((tag, i) => (
-                    <span
-                      key={i}
-                      className="rounded-full border border-zinc-700 bg-zinc-950 px-2.5 py-0.5 text-[11px] text-zinc-300"
-                    >
-                      {tag}
-                    </span>
-                  ))}
-                </div>
-              </div>
+              {/* Tags da Série (cópia rápida) */}
+              {activeSeries?.youtube_tags?.trim() && (() => {
+                const seriesTagsText = activeSeries.youtube_tags.trim();
+                const seriesTagsList = seriesTagsText
+                  .split(",")
+                  .map((t) => t.trim())
+                  .filter(Boolean);
+                return (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-300">
+                        <Tag className="w-3.5 h-3.5 text-emerald-400" />
+                        Tags da Série ({seriesTagsText.length}/500)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy("series-tags", seriesTagsText)}
+                        className="inline-flex items-center gap-1 rounded bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700"
+                      >
+                        {copiedKey === "series-tags" ? (
+                          <Check className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        {copiedKey === "series-tags" ? "Copiado" : "Copiar tags"}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {seriesTagsList.map((tag, i) => (
+                        <span
+                          key={i}
+                          className="rounded-full border border-zinc-700 bg-zinc-950 px-2.5 py-0.5 text-[11px] text-zinc-300"
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
             </>
           ) : (
             <div className="rounded-lg border border-dashed border-zinc-800 bg-zinc-950/40 p-6 text-center text-xs text-zinc-500">
-              Gere títulos, descrição, hashtags e tags assim que a transcrição terminar.
+              Gere títulos, descrição e momentos marcantes assim que a transcrição terminar.
             </div>
           )}
         </div>
