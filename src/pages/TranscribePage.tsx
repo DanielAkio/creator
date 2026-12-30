@@ -16,7 +16,14 @@ import {
   formatTimestamp,
   formatTranscriptText,
 } from "../lib/tauri";
-import type { AppSettings, MediaInfo, SeriesProfile, TranscriptSegment } from "../types";
+import {
+  DEFAULT_TRANSCRIPTION_MODEL,
+  TRANSCRIPTION_MODELS,
+  type AppSettings,
+  type MediaInfo,
+  type SeriesProfile,
+  type TranscriptSegment,
+} from "../types";
 
 interface Props {
   settings: AppSettings;
@@ -44,8 +51,10 @@ export function TranscribePage({
   const [selectedTrack, setSelectedTrack] = useState<number>(settings.default_mic_track || 3);
   const [vadFilter, setVadFilter] = useState(true);
   const [device, setDevice] = useState("auto");
-  const [model, setModel] = useState(settings.whisper_model || "large-v3");
-  const [language, setLanguage] = useState(settings.whisper_language || "pt");
+  const [model, setModel] = useState(
+    settings.transcription_model || DEFAULT_TRANSCRIPTION_MODEL
+  );
+  const [language, setLanguage] = useState(settings.transcription_language || "pt");
   const [showOptions, setShowOptions] = useState(false);
 
   const [previewStart, setPreviewStart] = useState(0);
@@ -73,6 +82,13 @@ export function TranscribePage({
   useEffect(() => {
     onBusyChange?.(isRunning);
   }, [isRunning, onBusyChange]);
+
+  useEffect(() => {
+    if (!isRunning) {
+      setModel(settings.transcription_model || DEFAULT_TRANSCRIPTION_MODEL);
+      setLanguage(settings.transcription_language || "pt");
+    }
+  }, [settings.transcription_model, settings.transcription_language, isRunning]);
 
   useEffect(() => {
     if (mediaInfo && mediaInfo.tracks.length > 0) {
@@ -203,7 +219,7 @@ export function TranscribePage({
     setProgress(0.02);
     setSavedPath(null);
     setIsRunning(true);
-    setStatus(`Extraindo faixa ${trackToUse} e iniciando Whisper...`);
+    setStatus(`Extraindo faixa ${trackToUse} e iniciando transcrição...`);
     try {
       await api.startTranscription({
         media_path: currentMedia.path,
@@ -388,10 +404,15 @@ export function TranscribePage({
                 disabled={isRunning}
                 className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-[11px] text-zinc-100"
               >
-                <option value="large-v3">large-v3</option>
-                <option value="large-v3-turbo">large-v3-turbo</option>
-                <option value="medium">medium</option>
-                <option value="small">small</option>
+                {TRANSCRIPTION_MODELS.map((g) => (
+                  <optgroup key={g.group} label={g.group}>
+                    {g.items.map((item) => (
+                      <option key={item.value} value={item.value}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
               </select>
 
               <select

@@ -14,7 +14,7 @@ import {
   UserCircle2,
 } from "lucide-react";
 import { api } from "../lib/tauri";
-import type { AppSettings } from "../types";
+import { TRANSCRIPTION_MODELS, type AppSettings } from "../types";
 
 const DEFAULT_PROMPT_SEO_TITLE = `Você é um estrategista especialista em crescimento e CTR do YouTube para canais de gameplay em português do Brasil.
 
@@ -279,7 +279,7 @@ export function SettingsPage({
       <section className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-5 space-y-4">
         <div className="text-sm font-semibold text-zinc-200">Padrões do OBS & Transcrição Local</div>
 
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 gap-4">
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-zinc-300">Faixa do Jogo</label>
             <input
@@ -305,24 +305,29 @@ export function SettingsPage({
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-zinc-300">Modelo Whisper</label>
+            <label className="text-xs font-medium text-zinc-300">Modelo de Transcrição</label>
             <select
-              value={form.whisper_model}
-              onChange={(e) => setForm({ ...form, whisper_model: e.target.value })}
+              value={form.transcription_model}
+              onChange={(e) => setForm({ ...form, transcription_model: e.target.value })}
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
             >
-              <option value="large-v3">large-v3 (Máxima qualidade)</option>
-              <option value="large-v3-turbo">large-v3-turbo (Rápido)</option>
-              <option value="medium">medium</option>
-              <option value="small">small</option>
+              {TRANSCRIPTION_MODELS.map((g) => (
+                <optgroup key={g.group} label={g.group}>
+                  {g.items.map((item) => (
+                    <option key={item.value} value={item.value}>
+                      {item.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
             </select>
           </div>
 
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-zinc-300">Idioma Padrão</label>
             <select
-              value={form.whisper_language}
-              onChange={(e) => setForm({ ...form, whisper_language: e.target.value })}
+              value={form.transcription_language}
+              onChange={(e) => setForm({ ...form, transcription_language: e.target.value })}
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
             >
               <option value="pt">Português (pt)</option>
@@ -332,6 +337,10 @@ export function SettingsPage({
             </select>
           </div>
         </div>
+        <p className="text-[11px] text-zinc-500">
+          O <code>Qwen3-ASR 1.7B</code> baixa ~3,5 GB na primeira execução (usa ~4–5 GB de VRAM).
+          Você pode alternar para <code>Qwen3-ASR 0.6B</code> ou <code>Whisper</code> a qualquer momento.
+        </p>
       </section>
 
       {/* Fotos de Referência do Rosto (Globais para todos os vídeos) */}

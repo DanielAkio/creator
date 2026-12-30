@@ -35,7 +35,7 @@ def main() -> None:
     # Subcomando: transcribe
     p_tr = sub.add_parser("transcribe")
     p_tr.add_argument("--wav", required=True)
-    p_tr.add_argument("--model", default="large-v3")
+    p_tr.add_argument("--model", default="Qwen/Qwen3-ASR-1.7B-hf")
     p_tr.add_argument("--language", default="pt")
     p_tr.add_argument("--device", default="auto")
     p_tr.add_argument("--vad", default="true")

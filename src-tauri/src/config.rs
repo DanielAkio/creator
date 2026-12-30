@@ -20,8 +20,8 @@ pub struct AppSettings {
     pub gemini_image_model: String,
     pub default_game_track: u32,
     pub default_mic_track: u32,
-    pub whisper_model: String,
-    pub whisper_language: String,
+    pub transcription_model: String,
+    pub transcription_language: String,
     pub prompt_seo_title: String,
     pub prompt_seo_description: String,
     pub prompt_seo_moments: String,
@@ -37,8 +37,8 @@ impl Default for AppSettings {
             gemini_image_model: "gemini-nano-banana-3".to_string(),
             default_game_track: 2,
             default_mic_track: 3,
-            whisper_model: "large-v3".to_string(),
-            whisper_language: "pt".to_string(),
+            transcription_model: "Qwen/Qwen3-ASR-1.7B-hf".to_string(),
+            transcription_language: "pt".to_string(),
             prompt_seo_title: DEFAULT_PROMPT_SEO_TITLE.to_string(),
             prompt_seo_description: DEFAULT_PROMPT_SEO_DESCRIPTION.to_string(),
             prompt_seo_moments: DEFAULT_PROMPT_SEO_MOMENTS.to_string(),
@@ -128,7 +128,7 @@ mod tests {
         assert_eq!(s.gemini_image_model, "gemini-nano-banana-3");
         assert_eq!(s.default_game_track, 2);
         assert_eq!(s.default_mic_track, 3);
-        assert_eq!(s.whisper_model, "large-v3");
+        assert_eq!(s.transcription_model, "Qwen/Qwen3-ASR-1.7B-hf");
         assert!(!s.prompt_seo_title.trim().is_empty());
         assert!(!s.prompt_seo_description.trim().is_empty());
         assert!(!s.prompt_seo_moments.trim().is_empty());
