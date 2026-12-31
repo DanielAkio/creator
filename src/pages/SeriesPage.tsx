@@ -565,7 +565,7 @@ export function SeriesPage({
 
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-zinc-300">
-                  Prompt de contexto / nomes próprios (melhora Whisper e Gemini)
+                  Prompt de contexto / nomes próprios (melhora transcrição e Gemini)
                 </label>
                 <input
                   type="text"

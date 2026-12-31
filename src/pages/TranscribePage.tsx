@@ -16,13 +16,11 @@ import {
   formatTimestamp,
   formatTranscriptText,
 } from "../lib/tauri";
-import {
-  DEFAULT_TRANSCRIPTION_MODEL,
-  TRANSCRIPTION_MODELS,
-  type AppSettings,
-  type MediaInfo,
-  type SeriesProfile,
-  type TranscriptSegment,
+import type {
+  AppSettings,
+  MediaInfo,
+  SeriesProfile,
+  TranscriptSegment,
 } from "../types";
 
 interface Props {
@@ -50,11 +48,6 @@ export function TranscribePage({
 }: Props) {
   const [selectedTrack, setSelectedTrack] = useState<number>(settings.default_mic_track || 3);
   const [vadFilter, setVadFilter] = useState(true);
-  const [device, setDevice] = useState("auto");
-  const [model, setModel] = useState(
-    settings.transcription_model || DEFAULT_TRANSCRIPTION_MODEL
-  );
-  const [language, setLanguage] = useState(settings.transcription_language || "pt");
   const [showOptions, setShowOptions] = useState(false);
 
   const [previewStart, setPreviewStart] = useState(0);
@@ -84,13 +77,6 @@ export function TranscribePage({
   }, [isRunning, onBusyChange]);
 
   useEffect(() => {
-    if (!isRunning) {
-      setModel(settings.transcription_model || DEFAULT_TRANSCRIPTION_MODEL);
-      setLanguage(settings.transcription_language || "pt");
-    }
-  }, [settings.transcription_model, settings.transcription_language, isRunning]);
-
-  useEffect(() => {
     if (mediaInfo && mediaInfo.tracks.length > 0) {
       const preferred = mediaInfo.tracks.find(
         (t) => t.track_number === settings.default_mic_track
@@ -118,7 +104,7 @@ export function TranscribePage({
       .onTranscribeEvent((ev) => {
         if (cancelled) return;
         if (ev.type === "status" && ev.message) {
-          // Assim que sai da extração FFmpeg e entra no Python/Whisper, o .mkv está livre
+          // Assim que sai da extração FFmpeg e entra no Python/Qwen3-ASR, o .mkv está livre
           if (!ev.message.startsWith("Extraindo faixa") && !wavNotifiedRef.current) {
             wavNotifiedRef.current = true;
             const currentPath = mediaInfoRef.current?.path;
@@ -224,9 +210,6 @@ export function TranscribePage({
       await api.startTranscription({
         media_path: currentMedia.path,
         track_number: trackToUse,
-        model,
-        language,
-        device,
         vad_filter: vadFilter,
         prompt: activeSeries?.context_prompt ?? "",
       });
@@ -397,57 +380,16 @@ export function TranscribePage({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
+            <label className="flex items-center gap-2 text-xs text-zinc-300 px-1 pt-0.5">
+              <input
+                type="checkbox"
+                checked={vadFilter}
+                onChange={(e) => setVadFilter(e.target.checked)}
                 disabled={isRunning}
-                className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-[11px] text-zinc-100"
-              >
-                {TRANSCRIPTION_MODELS.map((g) => (
-                  <optgroup key={g.group} label={g.group}>
-                    {g.items.map((item) => (
-                      <option key={item.value} value={item.value}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-
-              <select
-                value={language}
-                onChange={(e) => setLanguage(e.target.value)}
-                disabled={isRunning}
-                className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-[11px] text-zinc-100"
-              >
-                <option value="pt">Português (pt)</option>
-                <option value="auto">Automático</option>
-                <option value="en">Inglês (en)</option>
-              </select>
-
-              <select
-                value={device}
-                onChange={(e) => setDevice(e.target.value)}
-                disabled={isRunning}
-                className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-[11px] text-zinc-100"
-              >
-                <option value="auto">Auto (GPU/CPU)</option>
-                <option value="cuda">GPU (CUDA)</option>
-                <option value="cpu">CPU</option>
-              </select>
-
-              <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 px-1">
-                <input
-                  type="checkbox"
-                  checked={vadFilter}
-                  onChange={(e) => setVadFilter(e.target.checked)}
-                  disabled={isRunning}
-                  className="rounded accent-indigo-500"
-                />
-                VAD (silêncio)
-              </label>
-            </div>
+                className="rounded accent-indigo-500"
+              />
+              Cortar silêncio
+            </label>
           </div>
       )}
 

@@ -157,7 +157,7 @@ pub fn probe_media(media_path: &str) -> Result<MediaInfo, String> {
     })
 }
 
-pub fn extract_wav_for_whisper(
+pub fn extract_wav_for_transcription(
     media_path: &str,
     track_number: u32,
     output_wav: &Path,

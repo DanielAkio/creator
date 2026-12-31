@@ -1,4 +1,4 @@
-use crate::media::{extract_wav_for_whisper, no_window_command};
+use crate::media::{extract_wav_for_transcription, no_window_command};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
@@ -55,9 +55,6 @@ pub fn resolve_python_exe() -> Result<PathBuf, String> {
 pub struct TranscribeRequest {
     pub media_path: String,
     pub track_number: u32,
-    pub model: String,
-    pub language: String,
-    pub device: String,
     pub vad_filter: bool,
     pub prompt: String,
 }
@@ -81,7 +78,7 @@ pub fn run_transcription_job(
     std::fs::create_dir_all(&temp_dir).map_err(|e| format!("Erro ao criar temp dir: {e}"))?;
     let wav_path = temp_dir.join("audio.wav");
 
-    if let Err(e) = extract_wav_for_whisper(&req.media_path, req.track_number, &wav_path) {
+    if let Err(e) = extract_wav_for_transcription(&req.media_path, req.track_number, &wav_path) {
         let _ = std::fs::remove_dir_all(&temp_dir);
         let _ = app.emit(
             "transcribe-event",
@@ -97,12 +94,6 @@ pub fn run_transcription_job(
             "transcribe",
             "--wav",
             wav_path.to_str().ok_or("Caminho WAV inválido")?,
-            "--model",
-            &req.model,
-            "--language",
-            &req.language,
-            "--device",
-            &req.device,
             "--vad",
             if req.vad_filter { "true" } else { "false" },
             "--prompt",

@@ -74,9 +74,6 @@ export const api = {
   startTranscription: (req: {
     media_path: string;
     track_number: number;
-    model: string;
-    language: string;
-    device: string;
     vad_filter: boolean;
     prompt: string;
   }) => invoke<void>("start_transcription_cmd", { req }),

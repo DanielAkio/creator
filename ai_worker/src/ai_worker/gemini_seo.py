@@ -46,7 +46,7 @@ class SeriesInfoOutput(BaseModel):
         description="Lista de 15 a 25 tags fortes de busca para YouTube (nome do jogo, variações em PT-BR, gameplay, série, gênero, mecânicas e termos relacionados), totalizando no máximo 480 caracteres",
     )
     context_prompt: str = Field(
-        description="Lista curta de nomes próprios, gênero, mecânicas ou termos importantes do jogo para melhorar a transcrição Whisper e o SEO"
+        description="Lista curta de nomes próprios, gênero, mecânicas ou termos importantes do jogo para melhorar a transcrição automática e o SEO"
     )
 
 
@@ -537,7 +537,7 @@ def generate_series_info(
             "1. Uma explicação bem curta e atraente (1 a 2 frases) sobre o que é o jogo, pronta para ir na descrição de todos os episódios da série no YouTube.\n"
             "2. De 3 a 5 hashtags fixas para toda a série (sem espaços, começando com #, ex: #NomeDoJogo #GameplayPTBR #RPG).\n"
             "3. De 15 a 25 tags fortes de busca para o YouTube (nome do jogo, variações em PT-BR, gameplay, série, gênero, mecânicas e termos relacionados), totalizando no máximo 480 caracteres.\n"
-            "4. Uma lista concisa de termos, nomes próprios, gênero e palavras-chave do jogo (separados por vírgula) para ajudar na transcrição automática (Whisper) e SEO."
+            "4. Uma lista concisa de termos, nomes próprios, gênero e palavras-chave do jogo (separados por vírgula) para ajudar na transcrição automática e SEO."
         )
 
     client = genai.Client(api_key=api_key.strip())

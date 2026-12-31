@@ -1,32 +1,9 @@
-export const DEFAULT_TRANSCRIPTION_MODEL = "Qwen/Qwen3-ASR-1.7B-hf";
-
-export const TRANSCRIPTION_MODELS = [
-  {
-    group: "Qwen3-ASR (GPU)",
-    items: [
-      { value: "Qwen/Qwen3-ASR-1.7B-hf", label: "Qwen3-ASR 1.7B (Máxima qualidade PT-BR)" },
-      { value: "Qwen/Qwen3-ASR-0.6B-hf", label: "Qwen3-ASR 0.6B (Leve e rápido)" },
-    ],
-  },
-  {
-    group: "Whisper (faster-whisper)",
-    items: [
-      { value: "large-v3", label: "Whisper large-v3" },
-      { value: "large-v3-turbo", label: "Whisper large-v3-turbo (Rápido)" },
-      { value: "medium", label: "Whisper medium" },
-      { value: "small", label: "Whisper small" },
-    ],
-  },
-] as const;
-
 export interface AppSettings {
   gemini_api_key: string;
   gemini_text_model: string;
   gemini_image_model: string;
   default_game_track: number;
   default_mic_track: number;
-  transcription_model: string;
-  transcription_language: string;
   prompt_seo_title: string;
   prompt_seo_description: string;
   prompt_seo_moments: string;

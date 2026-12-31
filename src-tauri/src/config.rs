@@ -10,7 +10,7 @@ pub const DEFAULT_PROMPT_SEO_MOMENTS: &str = "Você é um diretor de thumbnails 
 
 pub const DEFAULT_PROMPT_THUMBNAIL: &str = "Crie uma fotografia/arte cinematográfica minimalista em 16:9 para thumbnail de YouTube de gameplay.\n\n### Composição Minimalista Obrigatória (Fiel ao Contexto do Print do Jogo)\n1. **Rosto do Criador na parte ESQUERDA (Ângulo Perfil 3/4 Olhando para a Cena)**: Use as primeiras imagens de referência do rosto do criador (se fornecidas) para preservar EXATAMENTE seus traços faciais reais, cabelo, barba e identidade com qualidade fotográfica hiper-realista, com a expressão facial: **{expressao}**. **POSE E ÂNGULO OBRIGATÓRIOS**: Posicione-o no lado ESQUERDO em **ângulo perfil 3/4 virado para a DIREITA** (rosto e ombros girados ~35°–45° em direção ao centro-direita da imagem, reagindo à cena — **NUNCA de frente 100% frontal e NUNCA olhando para a câmera**), com rosto e ombros limpos e iluminação natural integrada à cena. **OLHOS 100% ALINHADOS E NATURAIS (NUNCA vesgo/estrábico): ambas as pupilas perfeitamente paralelas e focadas juntas na cena à direita.** **PROIBIDO adicionar acessórios (óculos, headset, fones, chapéus, bonés, joias) ou mãos/braços perto do rosto.**\n2. **Foco Principal Guiado pelo Contexto do Print (centro-direita) — PRESERVE AO MÁXIMO OS TRAÇOS ORIGINAIS**: Analise o print/frame do jogo fornecido para obter o contexto real da cena e aplique o destaque de acordo com o que realmente existe nele:\n   - **Caso tenha monstro, inimigo ou chefe no print**: destaque esse monstro/inimigo no centro-direita, mantendo FIELMENTE seu design, silhueta, rosto, armadura, armas, proporções e estilo visual característico (NÃO redesenhe nem substitua por outro monstro genérico), com foco nítido, contraste rico e iluminação dramática de recorte (rim light).\n   - **Caso tenha paisagem ou cenário (sem monstro)**: dê o destaque cinematográfico à própria paisagem/cenário, valorizando atmosfera, iluminação dramática, composição e profundidade — **NÃO adicione nem invente nenhum monstro ou inimigo**.\n   - **Caso tenha algum objeto ou elemento específico (item, estrutura, portal, NPC, construção, mecanismo, etc.)**: dê destaque cinematográfico fiel a esse objeto/elemento específico no centro-direita, preservando sua aparência original do print com foco nítido e iluminação dramática — **NÃO adicione monstros nem elementos inexistentes**.\n3. **Background Cinematográfico 100% LIMPO**: Use o cenário real do print/frame do jogo fornecido (ou de **{jogo}** caso nenhum print seja enviado) com cores ricas e iluminação cinematográfica — aplicando leve profundidade de campo apenas quando houver um elemento em destaque para separar do fundo, ou mantendo nitidez ampla quando o foco for a própria paisagem.\n\n### PROIBIÇÕES ABSOLUTAS (NÃO PODE APARECER NA IMAGEM)\n- **NÃO INVENTE MONSTROS OU ELEMENTOS INEXISTENTES**: Se o print do jogo não possuir monstro, chefe ou inimigo, NÃO adicione, crie ou insira nenhum monstro, criatura ou inimigo na thumbnail. Respeite 100% o contexto real do print.\n- **ZERO TEXTO**: NÃO coloque nenhuma letra, palavra, título, número, '#1', logo ou marca d'água em nenhum lugar da imagem (o aplicativo adicionará o selo oficial '#01' no canto superior direito depois).\n- **ZERO INTERFACE DE JOGO (HUD)**: Remova 100% das barras de vida/mana/stamina (topo esquerdo), barra de vida e nome de chefe (parte inferior), inventário, ícones e janela de webcam/facecam.\n- **ZERO MÃOS OU ARMAS EM PRIMEIRA PESSOA**: Remova completamente as mãos, braços, espadas, facas ou armas do jogador em primeiro plano (cantos inferiores).\n- **ZERO SETAS, CÍRCULOS, EMOJIS OU EFEITOS CLICKBAIT**: Nenhuma seta vermelha, contorno neon artificial ou poluição visual.\n- **Direção extra do criador**: {estilo_extra}";
 
-pub const DEFAULT_PROMPT_SERIES_INFO: &str = "Pesquise sobre o jogo '{jogo}' e responda em português do Brasil:\n1. Uma explicação bem curta e atraente (1 a 2 frases) sobre o que é o jogo, pronta para ir na descrição de todos os episódios da série no YouTube.\n2. De 3 a 5 hashtags fixas para toda a série (sem espaços, começando com #, ex: #NomeDoJogo #GameplayPTBR #RPG).\n3. De 15 a 25 tags fortes de busca para o YouTube (nome do jogo, variações em PT-BR, gameplay, série, gênero, mecânicas e termos relacionados), totalizando no máximo 480 caracteres.\n4. Uma lista concisa de termos, nomes próprios, gênero e palavras-chave do jogo (separados por vírgula) para ajudar na transcrição automática (Whisper) e SEO.";
+pub const DEFAULT_PROMPT_SERIES_INFO: &str = "Pesquise sobre o jogo '{jogo}' e responda em português do Brasil:\n1. Uma explicação bem curta e atraente (1 a 2 frases) sobre o que é o jogo, pronta para ir na descrição de todos os episódios da série no YouTube.\n2. De 3 a 5 hashtags fixas para toda a série (sem espaços, começando com #, ex: #NomeDoJogo #GameplayPTBR #RPG).\n3. De 15 a 25 tags fortes de busca para o YouTube (nome do jogo, variações em PT-BR, gameplay, série, gênero, mecânicas e termos relacionados), totalizando no máximo 480 caracteres.\n4. Uma lista concisa de termos, nomes próprios, gênero e palavras-chave do jogo (separados por vírgula) para ajudar na transcrição automática e SEO.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -20,8 +20,6 @@ pub struct AppSettings {
     pub gemini_image_model: String,
     pub default_game_track: u32,
     pub default_mic_track: u32,
-    pub transcription_model: String,
-    pub transcription_language: String,
     pub prompt_seo_title: String,
     pub prompt_seo_description: String,
     pub prompt_seo_moments: String,
@@ -37,8 +35,6 @@ impl Default for AppSettings {
             gemini_image_model: "gemini-nano-banana-3".to_string(),
             default_game_track: 2,
             default_mic_track: 3,
-            transcription_model: "Qwen/Qwen3-ASR-1.7B-hf".to_string(),
-            transcription_language: "pt".to_string(),
             prompt_seo_title: DEFAULT_PROMPT_SEO_TITLE.to_string(),
             prompt_seo_description: DEFAULT_PROMPT_SEO_DESCRIPTION.to_string(),
             prompt_seo_moments: DEFAULT_PROMPT_SEO_MOMENTS.to_string(),
@@ -128,7 +124,6 @@ mod tests {
         assert_eq!(s.gemini_image_model, "gemini-nano-banana-3");
         assert_eq!(s.default_game_track, 2);
         assert_eq!(s.default_mic_track, 3);
-        assert_eq!(s.transcription_model, "Qwen/Qwen3-ASR-1.7B-hf");
         assert!(!s.prompt_seo_title.trim().is_empty());
         assert!(!s.prompt_seo_description.trim().is_empty());
         assert!(!s.prompt_seo_moments.trim().is_empty());
@@ -142,7 +137,7 @@ mod tests {
 
     #[test]
     fn legacy_prompt_seo_deserializes_with_new_defaults() {
-        let legacy_json = r#"{"gemini_api_key":"abc","prompt_seo":"old"}"#;
+        let legacy_json = r#"{"gemini_api_key":"abc","prompt_seo":"old","transcription_model":"large-v3","transcription_language":"pt"}"#;
         let parsed: AppSettings = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(parsed.gemini_api_key, "abc");
         assert_eq!(parsed.prompt_seo_title, DEFAULT_PROMPT_SEO_TITLE);

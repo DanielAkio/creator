@@ -14,7 +14,7 @@ import {
   UserCircle2,
 } from "lucide-react";
 import { api } from "../lib/tauri";
-import { TRANSCRIPTION_MODELS, type AppSettings } from "../types";
+import type { AppSettings } from "../types";
 
 const DEFAULT_PROMPT_SEO_TITLE = `Você é um estrategista especialista em crescimento e CTR do YouTube para canais de gameplay em português do Brasil.
 
@@ -92,7 +92,7 @@ const DEFAULT_PROMPT_SERIES_INFO = `Pesquise sobre o jogo '{jogo}' e responda em
 1. Uma explicação bem curta e atraente (1 a 2 frases) sobre o que é o jogo, pronta para ir na descrição de todos os episódios da série no YouTube.
 2. De 3 a 5 hashtags fixas para toda a série (sem espaços, começando com #, ex: #NomeDoJogo #GameplayPTBR #RPG).
 3. De 15 a 25 tags fortes de busca para o YouTube (nome do jogo, variações em PT-BR, gameplay, série, gênero, mecânicas e termos relacionados), totalizando no máximo 480 caracteres.
-4. Uma lista concisa de termos, nomes próprios, gênero e palavras-chave do jogo (separados por vírgula) para ajudar na transcrição automática (Whisper) e SEO.`;
+4. Uma lista concisa de termos, nomes próprios, gênero e palavras-chave do jogo (separados por vírgula) para ajudar na transcrição automática e SEO.`;
 
 interface Props {
   settings: AppSettings;
@@ -279,9 +279,9 @@ export function SettingsPage({
         </div>
       </section>
 
-      {/* OBS Tracks & Whisper */}
+      {/* OBS Tracks */}
       <section className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-5 space-y-4">
-        <div className="text-sm font-semibold text-zinc-200">Padrões do OBS & Transcrição Local</div>
+        <div className="text-sm font-semibold text-zinc-200">Faixas Padrão do OBS</div>
 
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-1.5">
@@ -307,43 +307,10 @@ export function SettingsPage({
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
             />
           </div>
-
-          <div className="space-y-1.5">
-            <label className="text-xs font-medium text-zinc-300">Modelo de Transcrição</label>
-            <select
-              value={form.transcription_model}
-              onChange={(e) => setForm({ ...form, transcription_model: e.target.value })}
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
-            >
-              {TRANSCRIPTION_MODELS.map((g) => (
-                <optgroup key={g.group} label={g.group}>
-                  {g.items.map((item) => (
-                    <option key={item.value} value={item.value}>
-                      {item.label}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-xs font-medium text-zinc-300">Idioma Padrão</label>
-            <select
-              value={form.transcription_language}
-              onChange={(e) => setForm({ ...form, transcription_language: e.target.value })}
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
-            >
-              <option value="pt">Português (pt)</option>
-              <option value="auto">Automático</option>
-              <option value="en">Inglês (en)</option>
-              <option value="es">Espanhol (es)</option>
-            </select>
-          </div>
         </div>
         <p className="text-[11px] text-zinc-500">
-          O <code>Qwen3-ASR 1.7B</code> baixa ~3,5 GB na primeira execução (usa ~4–5 GB de VRAM).
-          Você pode alternar para <code>Qwen3-ASR 0.6B</code> ou <code>Whisper</code> a qualquer momento.
+          A transcrição local usa sempre o <code>Qwen3-ASR 1.7B</code> com detecção automática de
+          idioma e escolha automática de GPU/CPU.
         </p>
       </section>
 

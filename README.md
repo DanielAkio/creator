@@ -5,7 +5,7 @@ Aplicativo desktop poliglota (**Tauri 2 / Rust + React / TypeScript / Tailwind +
 ## Arquitetura
 - **Frontend (`src/`)**: React 19 + TypeScript + Tailwind CSS 4 + Vite
 - **Desktop Core & Mídia (`src-tauri/`)**: Rust + Tauri 2.13 (diálogos nativos, persistência em `%APPDATA%\CreatorConsole\config.json`, FFmpeg/FFprobe e bridge NDJSON)
-- **Motor de IA (`ai_worker/`)**: Python 3.13 (`uv`) com `faster-whisper` (`large-v3` na GPU NVIDIA) e SDK oficial `google-genai`
+- **Motor de IA (`ai_worker/`)**: Python 3.13 (`uv`) com `Qwen3-ASR 1.7B` (GPU/CPU automático) + `Silero VAD` e SDK oficial `google-genai`
 
 ## Como rodar (Modo Desenvolvimento)
 ```powershell

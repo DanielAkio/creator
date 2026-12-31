@@ -32,10 +32,8 @@ from ai_worker.gemini_thumb import (
     save_youtube_ready_thumbnail,
 )
 from ai_worker.transcribe import (
-    _segment_audio_for_qwen,
-    is_qwen3_asr_model,
+    _segment_audio,
     load_wav_float32,
-    register_nvidia_dll_paths,
     run_transcription,
 )
 
@@ -276,19 +274,13 @@ def test_generate_youtube_seo_runs_three_separate_calls_and_omits_tags() -> None
     assert "tags_csv" not in result
 
 
-def test_qwen3_asr_model_detection_and_segmentation() -> None:
-    assert is_qwen3_asr_model("Qwen/Qwen3-ASR-1.7B-hf") is True
-    assert is_qwen3_asr_model("Qwen/Qwen3-ASR-0.6B-hf") is True
-    assert is_qwen3_asr_model("qwen3-asr") is True
-    assert is_qwen3_asr_model("large-v3") is False
-    assert is_qwen3_asr_model("large-v3-turbo") is False
-
+def test_audio_segmentation_and_silero_vad() -> None:
     # Áudio vazio -> lista vazia
-    assert _segment_audio_for_qwen(np.zeros(0, dtype=np.float32), vad_filter=False) == []
+    assert _segment_audio(np.zeros(0, dtype=np.float32), vad_filter=False) == []
 
     # Sem VAD -> fatiamento linear em janelas de max_chunk_sec
     audio_35s = np.zeros(35 * 16000, dtype=np.float32)
-    spans = _segment_audio_for_qwen(audio_35s, vad_filter=False, max_chunk_sec=20.0)
+    spans = _segment_audio(audio_35s, vad_filter=False, max_chunk_sec=20.0)
     assert spans == [(0, 20 * 16000), (20 * 16000, 35 * 16000)]
 
     # Com VAD mockado -> funde trechos próximos até merge_max_sec
@@ -298,8 +290,11 @@ def test_qwen3_asr_model_detection_and_segmentation() -> None:
         {"start": 15 * 16000, "end": 22 * 16000},
         {"start": int(22.4 * 16000), "end": 34 * 16000},
     ]
-    with patch("faster_whisper.vad.get_speech_timestamps", return_value=fake_raw):
-        merged = _segment_audio_for_qwen(
+    with (
+        patch("silero_vad.load_silero_vad", return_value=MagicMock()),
+        patch("silero_vad.get_speech_timestamps", return_value=fake_raw),
+    ):
+        merged = _segment_audio(
             audio_35s,
             vad_filter=True,
             merge_gap_sec=0.8,
@@ -310,6 +305,10 @@ def test_qwen3_asr_model_detection_and_segmentation() -> None:
         (15 * 16000, 22 * 16000),
         (int(22.4 * 16000), 34 * 16000),
     ]
+
+    # Chamada real ao silero-vad para validar carregamento e inferência no PyTorch atual
+    silence = np.zeros(2 * 16000, dtype=np.float32)
+    assert _segment_audio(silence, vad_filter=True) == []
 
 
 def test_gpu_qwen3_asr_end_to_end(tmp_path: Path) -> None:
@@ -323,13 +322,15 @@ def test_gpu_qwen3_asr_end_to_end(tmp_path: Path) -> None:
         wf.setframerate(sr)
         wf.writeframes(samples.tobytes())
 
+    arr = load_wav_float32(wav_path)
+    assert arr.dtype == np.float32
+    assert len(arr) == int(sr * 1.5)
+
     events: list[dict] = []
     res = run_transcription(
         wav_path=wav_path,
-        model_size="Qwen/Qwen3-ASR-1.7B-hf",
-        language="pt",
-        device="cuda",
         vad_filter=False,
+        initial_prompt="Queen's Domain",
         emit=events.append,
     )
     assert res["device_used"] == "cuda"
@@ -337,37 +338,16 @@ def test_gpu_qwen3_asr_end_to_end(tmp_path: Path) -> None:
     assert res["duration"] >= 1.4
     assert any(e["type"] == "progress" for e in events)
 
-
-def test_gpu_whisper_end_to_end(tmp_path: Path) -> None:
-    wav_path = tmp_path / "tone.wav"
-    sr = 16000
-    t = np.linspace(0, 1.5, int(sr * 1.5), endpoint=False)
-    samples = (np.sin(2 * np.pi * 440 * t) * 16000).astype(np.int16)
-    with wave.open(str(wav_path), "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sr)
-        wf.writeframes(samples.tobytes())
-
-    arr = load_wav_float32(wav_path)
-    assert arr.dtype == np.float32
-    assert len(arr) == int(sr * 1.5)
-
-    dlls = register_nvidia_dll_paths()
-    assert any("cublas" in str(p).lower() for p in dlls)
-
-    events: list[dict] = []
-    res = run_transcription(
+    # Integração ponta a ponta com Silero VAD ativado
+    vad_events: list[dict] = []
+    vad_res = run_transcription(
         wav_path=wav_path,
-        model_size="tiny",
-        language="pt",
-        device="cuda",
         vad_filter=True,
-        emit=events.append,
+        emit=vad_events.append,
     )
-    assert res["device_used"] == "cuda"
-    assert res["duration"] >= 1.4
-    assert any(e["type"] == "progress" for e in events)
+    assert vad_res["device_used"] == "cuda"
+    assert vad_res["duration"] >= 1.4
+    assert any(e["type"] == "progress" for e in vad_events)
 
 
 def test_thumbnail_prompt_and_youtube_export(tmp_path: Path) -> None:

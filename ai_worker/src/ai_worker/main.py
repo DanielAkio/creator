@@ -35,9 +35,6 @@ def main() -> None:
     # Subcomando: transcribe
     p_tr = sub.add_parser("transcribe")
     p_tr.add_argument("--wav", required=True)
-    p_tr.add_argument("--model", default="Qwen/Qwen3-ASR-1.7B-hf")
-    p_tr.add_argument("--language", default="pt")
-    p_tr.add_argument("--device", default="auto")
     p_tr.add_argument("--vad", default="true")
     p_tr.add_argument("--prompt", default="")
 
@@ -64,9 +61,6 @@ def main() -> None:
             vad_enabled = str(args.vad).lower() in ("1", "true", "yes", "on")
             result = run_transcription(
                 wav_path=args.wav,
-                model_size=args.model,
-                language=args.language,
-                device=args.device,
                 vad_filter=vad_enabled,
                 initial_prompt=args.prompt or None,
                 emit=emit_json,
