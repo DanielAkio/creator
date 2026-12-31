@@ -15,6 +15,15 @@ from ai_worker.gemini_seo import (
 )
 from ai_worker.gemini_thumb import generate_thumbnail
 from ai_worker.transcribe import run_transcription
+from ai_worker.youtube_upload import (
+    connect_youtube_account,
+    create_youtube_playlist,
+    disconnect_youtube_account,
+    estimate_next_episode,
+    get_youtube_status,
+    list_youtube_playlists,
+    upload_youtube_video,
+)
 
 
 def emit_json(payload: dict) -> None:
@@ -53,6 +62,32 @@ def main() -> None:
     # Subcomando: series-info
     p_series = sub.add_parser("series-info")
     p_series.add_argument("--request-json", required=True)
+
+    # Subcomandos: youtube-*
+    for cmd_name in (
+        "youtube-status",
+        "youtube-connect",
+        "youtube-disconnect",
+        "youtube-playlists",
+    ):
+        p_yt = sub.add_parser(cmd_name)
+        p_yt.add_argument("--client-secret", required=True)
+        p_yt.add_argument("--token", required=True)
+
+    p_yt_pl = sub.add_parser("youtube-create-playlist")
+    p_yt_pl.add_argument("--client-secret", required=True)
+    p_yt_pl.add_argument("--token", required=True)
+    p_yt_pl.add_argument("--request-json", required=True)
+
+    p_yt_ep = sub.add_parser("youtube-estimate-episode")
+    p_yt_ep.add_argument("--client-secret", required=True)
+    p_yt_ep.add_argument("--token", required=True)
+    p_yt_ep.add_argument("--request-json", required=True)
+
+    p_yt_up = sub.add_parser("youtube-upload")
+    p_yt_up.add_argument("--client-secret", required=True)
+    p_yt_up.add_argument("--token", required=True)
+    p_yt_up.add_argument("--request-json", required=True)
 
     args = parser.parse_args()
 
@@ -117,6 +152,54 @@ def main() -> None:
                 model=req.get("model", "gemini-4-hydrogen"),
                 game_name=req.get("game_name", ""),
                 custom_prompt=req.get("custom_prompt"),
+            )
+            emit_json({"type": "done", "data": result})
+
+        elif args.command == "youtube-status":
+            result = get_youtube_status(Path(args.client_secret), Path(args.token))
+            emit_json({"type": "done", "data": result})
+
+        elif args.command == "youtube-connect":
+            result = connect_youtube_account(Path(args.client_secret), Path(args.token))
+            emit_json({"type": "done", "data": result})
+
+        elif args.command == "youtube-disconnect":
+            result = disconnect_youtube_account(Path(args.client_secret), Path(args.token))
+            emit_json({"type": "done", "data": result})
+
+        elif args.command == "youtube-playlists":
+            result = list_youtube_playlists(Path(args.client_secret), Path(args.token))
+            emit_json({"type": "done", "data": result})
+
+        elif args.command == "youtube-create-playlist":
+            req = json.loads(Path(args.request_json).read_text(encoding="utf-8"))
+            result = create_youtube_playlist(
+                Path(args.client_secret),
+                Path(args.token),
+                title=str(req.get("title") or ""),
+                description=str(req.get("description") or ""),
+                privacy_status=str(req.get("privacy_status") or "public"),
+            )
+            emit_json({"type": "done", "data": result})
+
+        elif args.command == "youtube-estimate-episode":
+            req = json.loads(Path(args.request_json).read_text(encoding="utf-8"))
+            result = estimate_next_episode(
+                Path(args.client_secret),
+                Path(args.token),
+                game_name=str(req.get("game_name") or ""),
+                playlist_id=req.get("playlist_id"),
+                title_pattern=str(req.get("title_pattern") or ""),
+            )
+            emit_json({"type": "done", "data": result})
+
+        elif args.command == "youtube-upload":
+            req = json.loads(Path(args.request_json).read_text(encoding="utf-8"))
+            result = upload_youtube_video(
+                Path(args.client_secret),
+                Path(args.token),
+                req,
+                emit=emit_json,
             )
             emit_json({"type": "done", "data": result})
 

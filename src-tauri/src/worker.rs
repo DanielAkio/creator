@@ -2,7 +2,7 @@ use crate::media::{extract_wav_for_transcription, no_window_command};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
@@ -12,6 +12,18 @@ pub struct WorkerState {
 }
 
 impl Default for WorkerState {
+    fn default() -> Self {
+        Self {
+            active_pid: Arc::new(Mutex::new(None)),
+        }
+    }
+}
+
+pub struct YoutubeUploadState {
+    pub active_pid: Arc<Mutex<Option<u32>>>,
+}
+
+impl Default for YoutubeUploadState {
     fn default() -> Self {
         Self {
             active_pid: Arc::new(Mutex::new(None)),
@@ -283,6 +295,257 @@ pub fn run_gemini_thumbnail(api_key: &str, mut req: ThumbnailRequest) -> Result<
     let output = output.map_err(|e| format!("Erro executando ai_worker thumbnail: {e}"))?;
 
     parse_worker_single_result(&output.stdout, &output.stderr)
+}
+
+fn default_playlist_privacy() -> String {
+    "public".to_string()
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CreateYoutubePlaylistRequest {
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_playlist_privacy")]
+    pub privacy_status: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EstimateYoutubeEpisodeRequest {
+    pub game_name: String,
+    pub playlist_id: Option<String>,
+    #[serde(default)]
+    pub title_pattern: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct YoutubeUploadRequest {
+    pub video_path: String,
+    pub title: String,
+    pub description: String,
+    pub tags: String,
+    pub category_id: String,
+    pub language: String,
+    pub made_for_kids: bool,
+    pub thumbnail_path: Option<String>,
+    pub playlist_id: Option<String>,
+    pub playlist_title: Option<String>,
+}
+
+fn run_youtube_simple_cmd(cmd_name: &str, client_secret: &Path, token: &Path) -> Result<Value, String> {
+    let python = resolve_python_exe()?;
+    let output = no_window_command(python.to_str().ok_or("Caminho Python inválido")?)
+        .args([
+            "-m",
+            "ai_worker.main",
+            cmd_name,
+            "--client-secret",
+            client_secret.to_str().ok_or("Caminho client_secret inválido")?,
+            "--token",
+            token.to_str().ok_or("Caminho token inválido")?,
+        ])
+        .output()
+        .map_err(|e| format!("Erro executando {cmd_name}: {e}"))?;
+
+    parse_worker_single_result(&output.stdout, &output.stderr)
+}
+
+pub fn run_youtube_status(client_secret: &Path, token: &Path) -> Result<Value, String> {
+    run_youtube_simple_cmd("youtube-status", client_secret, token)
+}
+
+pub fn run_youtube_connect(client_secret: &Path, token: &Path) -> Result<Value, String> {
+    run_youtube_simple_cmd("youtube-connect", client_secret, token)
+}
+
+pub fn run_youtube_disconnect(client_secret: &Path, token: &Path) -> Result<Value, String> {
+    run_youtube_simple_cmd("youtube-disconnect", client_secret, token)
+}
+
+pub fn run_youtube_playlists(client_secret: &Path, token: &Path) -> Result<Value, String> {
+    run_youtube_simple_cmd("youtube-playlists", client_secret, token)
+}
+
+pub fn run_youtube_create_playlist(
+    client_secret: &Path,
+    token: &Path,
+    req: &CreateYoutubePlaylistRequest,
+) -> Result<Value, String> {
+    let python = resolve_python_exe()?;
+    let temp_file = std::env::temp_dir().join(format!(
+        "creator_console_yt_playlist_{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    let payload =
+        serde_json::to_string(req).map_err(|e| format!("Erro serializando playlist YouTube: {e}"))?;
+    std::fs::write(&temp_file, payload)
+        .map_err(|e| format!("Erro escrevendo temp playlist YouTube: {e}"))?;
+
+    let output = no_window_command(python.to_str().ok_or("Caminho Python inválido")?)
+        .args([
+            "-m",
+            "ai_worker.main",
+            "youtube-create-playlist",
+            "--client-secret",
+            client_secret.to_str().ok_or("Caminho client_secret inválido")?,
+            "--token",
+            token.to_str().ok_or("Caminho token inválido")?,
+            "--request-json",
+            temp_file.to_str().ok_or("Caminho temp inválido")?,
+        ])
+        .output();
+
+    let _ = std::fs::remove_file(&temp_file);
+    let output = output.map_err(|e| format!("Erro executando youtube-create-playlist: {e}"))?;
+
+    parse_worker_single_result(&output.stdout, &output.stderr)
+}
+
+pub fn run_youtube_estimate_episode(
+    client_secret: &Path,
+    token: &Path,
+    req: &EstimateYoutubeEpisodeRequest,
+) -> Result<Value, String> {
+    let python = resolve_python_exe()?;
+    let temp_file = std::env::temp_dir().join(format!(
+        "creator_console_yt_ep_{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    let payload = serde_json::to_string(req)
+        .map_err(|e| format!("Erro serializando estimativa de episódio: {e}"))?;
+    std::fs::write(&temp_file, payload)
+        .map_err(|e| format!("Erro escrevendo temp estimativa de episódio: {e}"))?;
+
+    let output = no_window_command(python.to_str().ok_or("Caminho Python inválido")?)
+        .args([
+            "-m",
+            "ai_worker.main",
+            "youtube-estimate-episode",
+            "--client-secret",
+            client_secret.to_str().ok_or("Caminho client_secret inválido")?,
+            "--token",
+            token.to_str().ok_or("Caminho token inválido")?,
+            "--request-json",
+            temp_file.to_str().ok_or("Caminho temp inválido")?,
+        ])
+        .output();
+
+    let _ = std::fs::remove_file(&temp_file);
+    let output = output.map_err(|e| format!("Erro executando youtube-estimate-episode: {e}"))?;
+
+    parse_worker_single_result(&output.stdout, &output.stderr)
+}
+
+pub fn run_youtube_upload_job(
+    app: AppHandle,
+    state_pid: Arc<Mutex<Option<u32>>>,
+    client_secret: PathBuf,
+    token: PathBuf,
+    req: YoutubeUploadRequest,
+) -> Result<(), String> {
+    let python = match resolve_python_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = app.emit(
+                "youtube-upload-event",
+                serde_json::json!({ "type": "error", "message": e }),
+            );
+            return Err(e);
+        }
+    };
+
+    let temp_file = std::env::temp_dir().join(format!(
+        "creator_console_yt_upload_{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    let payload = serde_json::to_string(&req).map_err(|e| {
+        let msg = format!("Erro serializando upload YouTube: {e}");
+        let _ = app.emit(
+            "youtube-upload-event",
+            serde_json::json!({ "type": "error", "message": msg }),
+        );
+        msg
+    })?;
+    if let Err(e) = std::fs::write(&temp_file, payload) {
+        let msg = format!("Erro gravando temp upload YouTube: {e}");
+        let _ = app.emit(
+            "youtube-upload-event",
+            serde_json::json!({ "type": "error", "message": msg }),
+        );
+        return Err(msg);
+    }
+
+    let mut child = match no_window_command(python.to_str().ok_or("Caminho Python inválido")?)
+        .args([
+            "-m",
+            "ai_worker.main",
+            "youtube-upload",
+            "--client-secret",
+            client_secret.to_str().ok_or("Caminho client_secret inválido")?,
+            "--token",
+            token.to_str().ok_or("Caminho token inválido")?,
+            "--request-json",
+            temp_file.to_str().ok_or("Caminho temp inválido")?,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp_file);
+            let msg = format!("Falha ao iniciar upload do YouTube: {e}");
+            let _ = app.emit(
+                "youtube-upload-event",
+                serde_json::json!({ "type": "error", "message": msg }),
+            );
+            return Err(msg);
+        }
+    };
+
+    if let Ok(mut guard) = state_pid.lock() {
+        *guard = Some(child.id());
+    }
+
+    let stdout = child.stdout.take().ok_or("stdout indisponível")?;
+    let reader = BufReader::new(stdout);
+    let mut saw_done_or_error = false;
+
+    for line in reader.lines().flatten() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            if let Some(t) = val.get("type").and_then(|v| v.as_str()) {
+                if t == "done" || t == "error" {
+                    saw_done_or_error = true;
+                }
+            }
+            let _ = app.emit("youtube-upload-event", val);
+        }
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("Erro aguardando upload YouTube: {e}"))?;
+    if let Ok(mut guard) = state_pid.lock() {
+        *guard = None;
+    }
+    let _ = std::fs::remove_file(&temp_file);
+
+    if !status.success() && !saw_done_or_error {
+        let _ = app.emit(
+            "youtube-upload-event",
+            serde_json::json!({ "type": "cancelled", "message": "Upload cancelado." }),
+        );
+    }
+
+    Ok(())
+}
+
+pub fn cancel_youtube_upload(state_pid: &Arc<Mutex<Option<u32>>>) -> Result<(), String> {
+    cancel_active_worker(state_pid)
 }
 
 fn parse_worker_single_result(stdout: &[u8], stderr: &[u8]) -> Result<Value, String> {

@@ -57,6 +57,8 @@ pub struct SeriesProfile {
     pub context_prompt: String,
     #[serde(default)]
     pub cover_path: String,
+    #[serde(default)]
+    pub youtube_playlist_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,6 +98,14 @@ pub fn series_covers_dir() -> Result<PathBuf, String> {
     let dir = app_data_dir()?.join("series_covers");
     fs::create_dir_all(&dir).map_err(|e| format!("Erro ao criar pasta series_covers: {e}"))?;
     Ok(dir)
+}
+
+pub fn youtube_client_secret_path() -> Result<PathBuf, String> {
+    Ok(app_data_dir()?.join("youtube_client_secret.json"))
+}
+
+pub fn youtube_token_path() -> Result<PathBuf, String> {
+    Ok(app_data_dir()?.join("youtube_token.json"))
 }
 
 pub fn load_app_data() -> Result<AppData, String> {
@@ -158,6 +168,7 @@ mod tests {
                 youtube_tags: "Queen's Domain, gameplay pt-br, rpg".into(),
                 context_prompt: "Queen's Domain".into(),
                 cover_path: String::new(),
+                youtube_playlist_id: "PL123456".into(),
             }],
             face_refs: vec![],
             face_expressions: vec![],
@@ -167,5 +178,10 @@ mod tests {
         assert_eq!(parsed.series.len(), 1);
         assert_eq!(parsed.series[0].game_name, "Queen's Domain");
         assert_eq!(parsed.series[0].youtube_tags, "Queen's Domain, gameplay pt-br, rpg");
+        assert_eq!(parsed.series[0].youtube_playlist_id, "PL123456");
+
+        let legacy_series_json = r#"{"id":"2","game_name":"Legacy","title_pattern":"{jogo}","game_summary":"","context_prompt":""}"#;
+        let legacy_series: SeriesProfile = serde_json::from_str(legacy_series_json).unwrap();
+        assert_eq!(legacy_series.youtube_playlist_id, "");
     }
 }

@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Headphones,
   Loader2,
   Mic,
@@ -10,6 +8,7 @@ import {
   SlidersHorizontal,
   Square,
 } from "lucide-react";
+import { Modal } from "../components/Modal";
 import {
   api,
   defaultTranscriptPath,
@@ -33,6 +32,7 @@ interface Props {
   onBusyChange?: (busy: boolean) => void;
   autoStartToken?: number;
   onWavExtracted?: (mediaPath: string) => void;
+  onWavExtractAborted?: (mediaPath: string) => void;
 }
 
 export function TranscribePage({
@@ -45,10 +45,11 @@ export function TranscribePage({
   onBusyChange,
   autoStartToken = 0,
   onWavExtracted,
+  onWavExtractAborted,
 }: Props) {
   const [selectedTrack, setSelectedTrack] = useState<number>(settings.default_mic_track || 3);
   const [vadFilter, setVadFilter] = useState(true);
-  const [showOptions, setShowOptions] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
 
   const [previewStart, setPreviewStart] = useState(0);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -56,7 +57,7 @@ export function TranscribePage({
 
   const [isRunning, setIsRunning] = useState(false);
   const [progress, setProgress] = useState(0);
-  const [status, setStatus] = useState("Selecione um vídeo .mkv no topo.");
+  const [status, setStatus] = useState("Aguardando vídeo.");
   const [savedPath, setSavedPath] = useState<string | null>(null);
 
   const previewRef = useRef<HTMLTextAreaElement | null>(null);
@@ -69,6 +70,8 @@ export function TranscribePage({
   const lastAutoTokenRef = useRef(0);
   const onWavExtractedRef = useRef(onWavExtracted);
   onWavExtractedRef.current = onWavExtracted;
+  const onWavExtractAbortedRef = useRef(onWavExtractAborted);
+  onWavExtractAbortedRef.current = onWavExtractAborted;
 
   const activeSeries = series.find((s) => s.id === selectedSeriesId) ?? null;
 
@@ -175,9 +178,17 @@ export function TranscribePage({
           }
         } else if (ev.type === "cancelled") {
           setIsRunning(false);
+          if (!wavNotifiedRef.current) {
+            const currentPath = mediaInfoRef.current?.path;
+            if (currentPath) onWavExtractAbortedRef.current?.(currentPath);
+          }
           setStatus("Transcrição cancelada.");
         } else if (ev.type === "error") {
           setIsRunning(false);
+          if (!wavNotifiedRef.current) {
+            const currentPath = mediaInfoRef.current?.path;
+            if (currentPath) onWavExtractAbortedRef.current?.(currentPath);
+          }
           setStatus(`Erro: ${ev.message || "Falha na transcrição"}`);
         }
       })
@@ -216,13 +227,20 @@ export function TranscribePage({
     } catch (err) {
       setIsRunning(false);
       setProgress(0);
+      if (!wavNotifiedRef.current) {
+        onWavExtractAbortedRef.current?.(currentMedia.path);
+      }
       setStatus(`Erro ao iniciar: ${String(err)}`);
     }
   };
 
-  // Auto-inicia quando um novo vídeo sem transcrição é selecionado
+  // Auto-inicia quando disparado pelo fluxo do episódio
   useEffect(() => {
-    if (!autoStartToken || autoStartToken === lastAutoTokenRef.current) return;
+    if (autoStartToken === 0) {
+      lastAutoTokenRef.current = 0;
+      return;
+    }
+    if (autoStartToken === lastAutoTokenRef.current) return;
     if (!mediaInfo || isRunning) return;
     lastAutoTokenRef.current = autoStartToken;
     const preferred = mediaInfo.tracks.find(
@@ -232,7 +250,7 @@ export function TranscribePage({
       ? preferred.track_number
       : mediaInfo.tracks[0]?.track_number ?? 1;
     setSelectedTrack(trackToUse);
-    startTranscription(trackToUse);
+    void startTranscription(trackToUse);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoStartToken, mediaInfo]);
 
@@ -256,42 +274,42 @@ export function TranscribePage({
 
   return (
     <section className="flex flex-col rounded-xl border border-zinc-800 bg-zinc-900/70 p-4 space-y-3">
-      {/* Cabeçalho Minimalista: Título + Opções + Ação */}
+      {/* Cabeçalho Minimalista: Título + Ajustes (modal) + Ação */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <Mic className="w-4 h-4 text-indigo-400 shrink-0" />
-          <h3 className="text-sm font-bold text-white truncate">1. Transcrição</h3>
-          {isDone && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+        <div className="flex min-w-0 items-center gap-2">
+          <Mic className="h-4 w-4 shrink-0 text-indigo-400" />
+          <h3 className="truncate text-sm font-bold text-white">Transcrição</h3>
+          {isDone && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setShowOptions((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-700"
-            title="Opções de transcrição"
+            onClick={() => setOptionsOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700"
+            title="Configurações de transcrição"
           >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            {showOptions ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>Ajustes</span>
           </button>
 
           {!isRunning ? (
             <button
               type="button"
-              onClick={() => startTranscription()}
+              onClick={() => void startTranscription()}
               disabled={!mediaInfo}
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
             >
-              <Play className="w-3.5 h-3.5" />
+              <Play className="h-3.5 w-3.5" />
               {isDone ? "Refazer" : "Transcrever"}
             </button>
           ) : (
             <button
               type="button"
-              onClick={() => api.cancelTranscription()}
+              onClick={() => void api.cancelTranscription()}
               className="inline-flex items-center gap-1.5 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-600"
             >
-              <Square className="w-3.5 h-3.5" />
+              <Square className="h-3.5 w-3.5" />
               Cancelar
             </button>
           )}
@@ -309,12 +327,14 @@ export function TranscribePage({
           />
         </div>
         <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
-          <span className="truncate" title={status}>{status}</span>
+          <span className="truncate" title={status}>
+            {status}
+          </span>
           {savedPath && (
             <button
               type="button"
-              onClick={() => api.openPath(savedPath)}
-              className="text-indigo-400 hover:underline shrink-0"
+              onClick={() => void api.openPath(savedPath)}
+              className="shrink-0 text-indigo-400 hover:underline"
             >
               Abrir .txt
             </button>
@@ -322,30 +342,58 @@ export function TranscribePage({
         </div>
       </div>
 
-      {/* Opções Retráteis */}
-      {showOptions && (
-          <div className="space-y-2.5 rounded-lg border border-zinc-800 bg-zinc-950/70 p-3 text-xs">
-            {mediaInfo && mediaInfo.tracks.length > 0 && (
-              <div className="space-y-2">
-                <div className="space-y-1">
-                  <label className="text-[11px] text-zinc-400">Faixa de Áudio</label>
-                  <select
-                    value={selectedTrack}
-                    onChange={(e) => {
-                      setSelectedTrack(Number(e.target.value));
-                      setPreviewUrl(null);
-                    }}
-                    disabled={isRunning}
-                    className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100"
-                  >
-                    {mediaInfo.tracks.map((t) => (
-                      <option key={t.track_number} value={t.track_number}>
-                        {t.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+      {/* Prévia da transcrição */}
+      <textarea
+        ref={previewRef}
+        readOnly
+        value={formattedText}
+        placeholder="Os trechos transcritos aparecerão aqui em tempo real..."
+        className="min-h-[260px] flex-1 w-full resize-y rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-200 focus:outline-none"
+      />
 
+      {/* Modal de Configurações de Transcrição */}
+      <Modal
+        open={optionsOpen}
+        onClose={() => setOptionsOpen(false)}
+        title="Configurações de Transcrição"
+        subtitle="Escolha a faixa de voz, teste 30s e ajuste o corte de silêncio"
+        size="md"
+        footer={
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setOptionsOpen(false)}
+              className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+            >
+              Concluir
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-4 text-xs">
+          {mediaInfo && mediaInfo.tracks.length > 0 && (
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-zinc-300">Faixa de Áudio</label>
+                <select
+                  value={selectedTrack}
+                  onChange={(e) => {
+                    setSelectedTrack(Number(e.target.value));
+                    setPreviewUrl(null);
+                  }}
+                  disabled={isRunning}
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
+                >
+                  {mediaInfo.tracks.map((t) => (
+                    <option key={t.track_number} value={t.track_number}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5">
+                <div className="text-[11px] font-medium text-zinc-300">Prévia da faixa (30s)</div>
                 <div className="flex items-center gap-2">
                   <input
                     type="range"
@@ -355,52 +403,49 @@ export function TranscribePage({
                     onChange={(e) => setPreviewStart(Number(e.target.value))}
                     className="flex-1 accent-indigo-500"
                   />
-                  <span className="font-mono text-[11px] text-zinc-400 w-14 text-right">
+                  <span className="w-16 text-right font-mono text-[11px] text-zinc-400">
                     {formatTimestamp(previewStart)}
                   </span>
                 </div>
 
                 <button
                   type="button"
-                  onClick={() => handleLoadAudioPreview()}
+                  onClick={() => void handleLoadAudioPreview()}
                   disabled={loadingPreview || isRunning}
-                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
                 >
                   {loadingPreview ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    <Headphones className="w-3.5 h-3.5 text-indigo-400" />
+                    <Headphones className="h-3.5 w-3.5 text-indigo-400" />
                   )}
                   Ouvir 30s da faixa
                 </button>
 
                 {previewUrl && (
-                  <audio controls autoPlay src={previewUrl} className="w-full h-8" />
+                  <audio controls autoPlay src={previewUrl} className="h-9 w-full" />
                 )}
               </div>
-            )}
+            </div>
+          )}
 
-            <label className="flex items-center gap-2 text-xs text-zinc-300 px-1 pt-0.5">
-              <input
-                type="checkbox"
-                checked={vadFilter}
-                onChange={(e) => setVadFilter(e.target.checked)}
-                disabled={isRunning}
-                className="rounded accent-indigo-500"
-              />
-              Cortar silêncio
-            </label>
-          </div>
-      )}
-
-      {/* Prévia da transcrição */}
-      <textarea
-        ref={previewRef}
-        readOnly
-        value={formattedText}
-        placeholder="Os trechos transcritos aparecerão aqui em tempo real..."
-        className="h-40 w-full resize-y rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-200 focus:outline-none"
-      />
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 text-xs text-zinc-200">
+            <input
+              type="checkbox"
+              checked={vadFilter}
+              onChange={(e) => setVadFilter(e.target.checked)}
+              disabled={isRunning}
+              className="rounded accent-indigo-500"
+            />
+            <div>
+              <div className="font-medium">Cortar silêncio (VAD)</div>
+              <div className="text-[11px] text-zinc-500">
+                Ignora pausas sem fala para acelerar a transcrição e evitar alucinações.
+              </div>
+            </div>
+          </label>
+        </div>
+      </Modal>
     </section>
   );
 }

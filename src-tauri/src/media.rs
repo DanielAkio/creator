@@ -401,6 +401,7 @@ pub struct ScannedThumbnail {
 pub struct EpisodeFilesScan {
     pub transcript_path: Option<String>,
     pub seo_path: Option<String>,
+    pub youtube_path: Option<String>,
     pub reference_frames: Vec<ScannedFrame>,
     pub thumbnails: Vec<ScannedThumbnail>,
 }
@@ -428,6 +429,11 @@ pub fn scan_episode_files(media_path: &str) -> Result<EpisodeFilesScan, String> 
     let seo_path = seo_candidate
         .is_file()
         .then(|| seo_candidate.to_string_lossy().to_string());
+
+    let youtube_candidate = dir.join("youtube.json");
+    let youtube_path = youtube_candidate
+        .is_file()
+        .then(|| youtube_candidate.to_string_lossy().to_string());
 
     let mut thumbnails: Vec<ScannedThumbnail> = Vec::new();
     let mut frames_with_mtime: Vec<(std::time::SystemTime, ScannedFrame)> = Vec::new();
@@ -507,6 +513,7 @@ pub fn scan_episode_files(media_path: &str) -> Result<EpisodeFilesScan, String> 
     Ok(EpisodeFilesScan {
         transcript_path,
         seo_path,
+        youtube_path,
         reference_frames: frames_with_mtime.into_iter().map(|(_, f)| f).collect(),
         thumbnails,
     })
@@ -525,6 +532,7 @@ mod tests {
         let scan = scan_episode_files(video.to_str().unwrap()).unwrap();
         assert!(scan.transcript_path.is_none());
         assert!(scan.seo_path.is_none());
+        assert!(scan.youtube_path.is_none());
         assert!(scan.reference_frames.is_empty());
         assert!(scan.thumbnails.is_empty());
         assert!(!tmp.join(".creator").exists(), "Não deve criar pasta .creator durante leitura");
@@ -543,6 +551,7 @@ mod tests {
         // Arquivos na raiz de .creator
         std::fs::write(creator.join("transcricao.txt"), "[00:00:01] Oi").unwrap();
         std::fs::write(creator.join("seo.txt"), "=== TÍTULOS ===").unwrap();
+        std::fs::write(creator.join("youtube.json"), r#"{"video_id":"abc123"}"#).unwrap();
 
         // Arquivos dentro de .creator/thumbnail
         std::fs::write(thumb_dir.join("thumbnail_1.jpg"), vec![0u8; 100]).unwrap();
@@ -558,6 +567,7 @@ mod tests {
         let scan = scan_episode_files(video.to_str().unwrap()).unwrap();
         assert!(scan.transcript_path.as_deref().unwrap().ends_with("transcricao.txt"));
         assert!(scan.seo_path.as_deref().unwrap().ends_with("seo.txt"));
+        assert!(scan.youtube_path.as_deref().unwrap().ends_with("youtube.json"));
 
         let indices: Vec<u32> = scan.thumbnails.iter().map(|t| t.index).collect();
         assert_eq!(indices, vec![3, 1]);

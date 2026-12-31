@@ -15,7 +15,11 @@ import type {
   SeriesProfile,
   ThumbnailResult,
   TranscriptSegment,
+  YoutubeAccountStatus,
+  YoutubeEpisodeEstimate,
+  YoutubePlaylist,
   YoutubeSeoResult,
+  YoutubeUploadEvent,
 } from "../types";
 
 export const api = {
@@ -165,6 +169,41 @@ export const api = {
     }) => void
   ): Promise<UnlistenFn> => listen("transcribe-event", (e) => cb(e.payload as never)),
 
+  getYoutubeStatus: () => invoke<YoutubeAccountStatus>("get_youtube_status_cmd"),
+  importYoutubeClientSecret: (sourcePath: string) =>
+    invoke<YoutubeAccountStatus>("import_youtube_client_secret_cmd", { sourcePath }),
+  removeYoutubeClientSecret: () =>
+    invoke<YoutubeAccountStatus>("remove_youtube_client_secret_cmd"),
+  connectYoutube: () => invoke<YoutubeAccountStatus>("connect_youtube_cmd"),
+  disconnectYoutube: () => invoke<YoutubeAccountStatus>("disconnect_youtube_cmd"),
+  listYoutubePlaylists: () => invoke<YoutubePlaylist[]>("list_youtube_playlists_cmd"),
+  createYoutubePlaylist: (req: {
+    title: string;
+    description?: string;
+    privacy_status?: "public" | "unlisted" | "private";
+  }) => invoke<YoutubePlaylist>("create_youtube_playlist_cmd", { req }),
+  estimateYoutubeEpisode: (req: {
+    game_name: string;
+    playlist_id?: string | null;
+    title_pattern?: string;
+  }) => invoke<YoutubeEpisodeEstimate>("estimate_youtube_episode_cmd", { req }),
+  startYoutubeUpload: (req: {
+    video_path: string;
+    title: string;
+    description: string;
+    tags: string;
+    category_id: string;
+    language: string;
+    made_for_kids: boolean;
+    thumbnail_path: string | null;
+    playlist_id: string | null;
+    playlist_title: string | null;
+  }) => invoke<void>("start_youtube_upload_cmd", { req }),
+  cancelYoutubeUpload: () => invoke<void>("cancel_youtube_upload_cmd"),
+  onYoutubeUploadEvent: (
+    cb: (event: YoutubeUploadEvent) => void
+  ): Promise<UnlistenFn> => listen("youtube-upload-event", (e) => cb(e.payload as never)),
+
   toAssetUrl: (filePath: string) => convertFileSrc(filePath),
 
   pickVideoFile: async (): Promise<string | null> => {
@@ -185,6 +224,14 @@ export const api = {
     const res = await open({
       multiple: false,
       filters: [{ name: "Texto (.txt)", extensions: ["txt"] }],
+    });
+    return typeof res === "string" ? res : null;
+  },
+
+  pickJsonFile: async (): Promise<string | null> => {
+    const res = await open({
+      multiple: false,
+      filters: [{ name: "JSON (Google Cloud)", extensions: ["json"] }],
     });
     return typeof res === "string" ? res : null;
   },
@@ -327,6 +374,10 @@ export function defaultSeoTextPath(mediaPath: string): string {
   return `${defaultEpisodeDir(mediaPath)}\\seo.txt`;
 }
 
+export function defaultYoutubeResultPath(mediaPath: string): string {
+  return `${defaultEpisodeDir(mediaPath)}\\youtube.json`;
+}
+
 export function defaultThumbnailDir(mediaPath: string): string {
   return `${defaultEpisodeDir(mediaPath)}\\thumbnail`;
 }
@@ -401,6 +452,9 @@ export function formatSeoText(
   if (typeof meta?.episodeNumber === "number" && meta.episodeNumber >= 1) {
     metaLines.push(`Episódio: ${meta.episodeNumber}`);
   }
+  if (seo.selected_title?.trim()) {
+    metaLines.push(`Título escolhido: ${sanitizeInlineText(seo.selected_title)}`);
+  }
   if (metaLines.length > 0) {
     blocks.push(["=== METADADOS ===", ...metaLines].join("\n"));
   }
@@ -452,6 +506,7 @@ export function parseSeoText(content: string): ParsedSeoFile | null {
 
   let series_id: string | undefined;
   let episode_number: number | undefined;
+  let selected_title: string | undefined;
   for (const rawLine of sections.METADADOS ?? []) {
     const line = rawLine.trim();
     const idMatch = line.match(/^S[eé]rie ID:\s*(.+)$/i);
@@ -463,6 +518,11 @@ export function parseSeoText(content: string): ParsedSeoFile | null {
     if (epMatch) {
       const n = Number(epMatch[1]);
       if (Number.isFinite(n) && n >= 1) episode_number = n;
+      continue;
+    }
+    const titleMatch = line.match(/^T[ií]tulo escolhido:\s*(.+)$/i);
+    if (titleMatch && titleMatch[1].trim()) {
+      selected_title = titleMatch[1].trim();
     }
   }
 
@@ -502,6 +562,7 @@ export function parseSeoText(content: string): ParsedSeoFile | null {
   return {
     seo: {
       titles,
+      selected_title: selected_title ?? titles[0] ?? "",
       description,
       hashtags,
       highlight_moments,

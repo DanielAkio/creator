@@ -9,8 +9,8 @@ use audio_master::{
 };
 
 use config::{
-    face_refs_dir, load_app_data, save_app_data, series_covers_dir, AppData, AppSettings,
-    FaceExpression, SeriesProfile,
+    face_refs_dir, load_app_data, save_app_data, series_covers_dir, youtube_client_secret_path,
+    youtube_token_path, AppData, AppSettings, FaceExpression, SeriesProfile,
 };
 use media::{
     delete_thumbnail_file, episode_thumbnail_dir, extract_video_frame, import_reference_image,
@@ -22,9 +22,12 @@ use std::fs;
 use std::path::Path;
 use tauri::{AppHandle, State};
 use worker::{
-    cancel_active_worker, run_gemini_seo, run_gemini_thumbnail, run_generate_series_info,
-    run_test_gemini, run_transcription_job, SeoRequest, ThumbnailRequest, TranscribeRequest,
-    WorkerState,
+    cancel_active_worker, cancel_youtube_upload, run_gemini_seo, run_gemini_thumbnail,
+    run_generate_series_info, run_test_gemini, run_transcription_job, run_youtube_connect,
+    run_youtube_create_playlist, run_youtube_disconnect, run_youtube_estimate_episode,
+    run_youtube_playlists, run_youtube_status, run_youtube_upload_job,
+    CreateYoutubePlaylistRequest, EstimateYoutubeEpisodeRequest, SeoRequest, ThumbnailRequest,
+    TranscribeRequest, WorkerState, YoutubeUploadRequest, YoutubeUploadState,
 };
 
 #[tauri::command]
@@ -440,12 +443,149 @@ async fn prepare_master_preview_cmd(
     .map_err(|e| format!("Erro interno na prévia de áudio: {e}"))?
 }
 
+fn validate_client_secret_json_str(content: &str) -> Result<(), String> {
+    let parsed: Value = serde_json::from_str(content)
+        .map_err(|e| format!("Arquivo JSON inválido: {e}"))?;
+    let section = parsed
+        .get("installed")
+        .or_else(|| parsed.get("web"))
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| {
+            "O arquivo não parece ser um client_secret.json válido do Google Cloud (seção 'installed' ou 'web' ausente).".to_string()
+        })?;
+    let client_id = section
+        .get("client_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let client_secret = section
+        .get("client_secret")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if client_id.is_empty() || client_secret.is_empty() {
+        return Err("client_secret.json incompleto (client_id ou client_secret ausente).".to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn import_youtube_client_secret_cmd(source_path: String) -> Result<Value, String> {
+    let content = fs::read_to_string(&source_path)
+        .map_err(|e| format!("Erro ao ler client_secret.json: {e}"))?;
+    validate_client_secret_json_str(&content)?;
+    let dest = youtube_client_secret_path()?;
+    fs::write(&dest, content)
+        .map_err(|e| format!("Erro ao salvar client_secret.json: {e}"))?;
+    let token = youtube_token_path()?;
+    tauri::async_runtime::spawn_blocking(move || run_youtube_status(&dest, &token))
+        .await
+        .map_err(|e| format!("Erro interno verificando status do YouTube: {e}"))?
+}
+
+#[tauri::command]
+fn remove_youtube_client_secret_cmd() -> Result<Value, String> {
+    let secret = youtube_client_secret_path()?;
+    let token = youtube_token_path()?;
+    if secret.exists() {
+        let _ = fs::remove_file(&secret);
+    }
+    if token.exists() {
+        let _ = fs::remove_file(&token);
+    }
+    Ok(serde_json::json!({
+        "has_client_secret": false,
+        "connected": false
+    }))
+}
+
+#[tauri::command]
+async fn get_youtube_status_cmd() -> Result<Value, String> {
+    let secret = youtube_client_secret_path()?;
+    let token = youtube_token_path()?;
+    tauri::async_runtime::spawn_blocking(move || run_youtube_status(&secret, &token))
+        .await
+        .map_err(|e| format!("Erro interno verificando YouTube: {e}"))?
+}
+
+#[tauri::command]
+async fn connect_youtube_cmd() -> Result<Value, String> {
+    let secret = youtube_client_secret_path()?;
+    let token = youtube_token_path()?;
+    tauri::async_runtime::spawn_blocking(move || run_youtube_connect(&secret, &token))
+        .await
+        .map_err(|e| format!("Erro interno conectando YouTube: {e}"))?
+}
+
+#[tauri::command]
+async fn disconnect_youtube_cmd() -> Result<Value, String> {
+    let secret = youtube_client_secret_path()?;
+    let token = youtube_token_path()?;
+    tauri::async_runtime::spawn_blocking(move || run_youtube_disconnect(&secret, &token))
+        .await
+        .map_err(|e| format!("Erro interno desconectando YouTube: {e}"))?
+}
+
+#[tauri::command]
+async fn list_youtube_playlists_cmd() -> Result<Value, String> {
+    let secret = youtube_client_secret_path()?;
+    let token = youtube_token_path()?;
+    tauri::async_runtime::spawn_blocking(move || run_youtube_playlists(&secret, &token))
+        .await
+        .map_err(|e| format!("Erro interno listando playlists do YouTube: {e}"))?
+}
+
+#[tauri::command]
+async fn create_youtube_playlist_cmd(req: CreateYoutubePlaylistRequest) -> Result<Value, String> {
+    let secret = youtube_client_secret_path()?;
+    let token = youtube_token_path()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        run_youtube_create_playlist(&secret, &token, &req)
+    })
+    .await
+    .map_err(|e| format!("Erro interno criando playlist no YouTube: {e}"))?
+}
+
+#[tauri::command]
+async fn estimate_youtube_episode_cmd(
+    req: EstimateYoutubeEpisodeRequest,
+) -> Result<Value, String> {
+    let secret = youtube_client_secret_path()?;
+    let token = youtube_token_path()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        run_youtube_estimate_episode(&secret, &token, &req)
+    })
+    .await
+    .map_err(|e| format!("Erro interno estimando episódio no YouTube: {e}"))?
+}
+
+#[tauri::command]
+fn start_youtube_upload_cmd(
+    app: AppHandle,
+    state: State<'_, YoutubeUploadState>,
+    req: YoutubeUploadRequest,
+) -> Result<(), String> {
+    let secret = youtube_client_secret_path()?;
+    let token = youtube_token_path()?;
+    let pid_arc = state.active_pid.clone();
+    std::thread::spawn(move || {
+        let _ = run_youtube_upload_job(app, pid_arc, secret, token, req);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_youtube_upload_cmd(state: State<'_, YoutubeUploadState>) -> Result<(), String> {
+    cancel_youtube_upload(&state.active_pid)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(WorkerState::default())
         .manage(AudioMasterState::default())
+        .manage(YoutubeUploadState::default())
         .invoke_handler(tauri::generate_handler![
             get_app_data,
             save_settings,
@@ -477,6 +617,16 @@ pub fn run() {
             cancel_audio_master_cmd,
             prepare_master_preview_cmd,
             test_gemini_cmd,
+            import_youtube_client_secret_cmd,
+            remove_youtube_client_secret_cmd,
+            get_youtube_status_cmd,
+            connect_youtube_cmd,
+            disconnect_youtube_cmd,
+            list_youtube_playlists_cmd,
+            create_youtube_playlist_cmd,
+            estimate_youtube_episode_cmd,
+            start_youtube_upload_cmd,
+            cancel_youtube_upload_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao executar Creator Console");

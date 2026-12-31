@@ -20,6 +20,7 @@ export interface SeriesProfile {
   youtube_tags: string;
   context_prompt: string;
   cover_path?: string;
+  youtube_playlist_id?: string;
 }
 
 export interface FaceExpression {
@@ -68,6 +69,7 @@ export interface HighlightMoment {
 
 export interface YoutubeSeoResult {
   titles: string[];
+  selected_title?: string;
   episode_summary?: string;
   description: string;
   hashtags: string[];
@@ -129,10 +131,73 @@ export interface ScannedThumbnail {
 export interface EpisodeFilesScan {
   transcript_path?: string | null;
   seo_path?: string | null;
+  youtube_path?: string | null;
   reference_frames: ScannedFrame[];
   thumbnails: ScannedThumbnail[];
 }
 
-export type TabId = "episode" | "settings";
+export interface YoutubeAccountStatus {
+  has_client_secret: boolean;
+  connected: boolean;
+  channel_id?: string;
+  channel_title?: string;
+  channel_handle?: string;
+  channel_thumbnail?: string;
+  error?: string;
+}
 
-export type EpisodeStepId = "transcribe" | "seo" | "thumbnail" | "audio";
+export interface YoutubePlaylist {
+  id: string;
+  title: string;
+  item_count: number;
+  thumbnail_url?: string;
+}
+
+export interface YoutubeEpisodeEstimate {
+  next_episode: number;
+  last_episode?: number | null;
+  last_video_title?: string | null;
+  source: "playlist" | "channel_uploads";
+  matched_videos: number;
+}
+
+export interface YoutubeUploadResult {
+  video_id: string;
+  watch_url: string;
+  studio_url: string;
+  title: string;
+  privacy_status: string;
+  uploaded_at: string;
+  thumbnail_uploaded: boolean;
+  thumbnail_warning?: string | null;
+  playlist_added: boolean;
+  playlist_id?: string | null;
+  playlist_title?: string | null;
+  playlist_warning?: string | null;
+}
+
+export interface YoutubeUploadEvent {
+  type: string;
+  stage?: string;
+  message?: string;
+  ratio?: number;
+  uploaded_bytes?: number;
+  total_bytes?: number;
+  speed_bps?: number;
+  eta_seconds?: number | null;
+  data?: YoutubeUploadResult;
+}
+
+export interface PreparedEpisode {
+  mediaInfo: MediaInfo;
+  segments: TranscriptSegment[];
+  seoResult: YoutubeSeoResult | null;
+  extractedFrames: ExtractedFrame[];
+  thumbnails: ThumbnailResult[];
+  audioResult: AudioMasterResult | null;
+  youtubeResult: YoutubeUploadResult | null;
+  seriesId: string;
+  episodeNumber: number | null;
+}
+
+export type EpisodeStepId = "process" | "seo" | "thumbnail" | "youtube";

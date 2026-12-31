@@ -2,49 +2,54 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   ArrowLeft,
-  Clapperboard,
+  ArrowRight,
+  CheckCircle2,
+  Cpu,
   Film,
-  FolderOpen,
+  Gamepad2,
+  Image as ImageIcon,
   Loader2,
+  Play,
   Settings,
+  Sparkles,
   Youtube,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { EpisodeContextModal } from "./components/EpisodeContextModal";
+import { NewEpisodeSetup } from "./components/NewEpisodeSetup";
+import { SeriesModal } from "./components/SeriesModal";
+import { SettingsModal } from "./components/SettingsModal";
 import {
   api,
   defaultSeoTextPath,
+  defaultYoutubeResultPath,
   formatSeoText,
   formatTimestamp,
-  parseSeoText,
-  parseTranscriptText,
-  scannedFramesToExtracted,
 } from "./lib/tauri";
 import { AudioMasterPage } from "./pages/AudioMasterPage";
-import { SeriesPage } from "./pages/SeriesPage";
-import { SettingsPage } from "./pages/SettingsPage";
 import { ThumbnailPage } from "./pages/ThumbnailPage";
 import { TranscribePage } from "./pages/TranscribePage";
 import { YoutubeSeoPage } from "./pages/YoutubeSeoPage";
+import { YoutubeUploadPage } from "./pages/YoutubeUploadPage";
 import type {
   AppData,
   AudioMasterResult,
+  EpisodeStepId,
   ExtractedFrame,
   MediaInfo,
-  TabId,
+  PreparedEpisode,
   ThumbnailResult,
   TranscriptSegment,
+  YoutubeAccountStatus,
+  YoutubePlaylist,
   YoutubeSeoResult,
+  YoutubeUploadResult,
 } from "./types";
 
-const NAV_ITEMS: { id: TabId; label: string; icon: typeof Clapperboard }[] = [
-  { id: "episode", label: "Episódio", icon: Clapperboard },
-  { id: "settings", label: "Configurações", icon: Settings },
-];
-
 export default function App() {
-  const [tab, setTab] = useState<TabId>("episode");
   const [appData, setAppData] = useState<AppData | null>(null);
+  const [activeStep, setActiveStep] = useState<EpisodeStepId>("process");
   const [selectedSeriesId, setSelectedSeriesId] = useState("");
   const [episodeNumber, setEpisodeNumber] = useState<number | null>(null);
   const [mediaInfo, setMediaInfo] = useState<MediaInfo | null>(null);
@@ -53,13 +58,30 @@ export default function App() {
   const [extractedFrames, setExtractedFrames] = useState<ExtractedFrame[]>([]);
   const [thumbnails, setThumbnails] = useState<ThumbnailResult[]>([]);
   const [audioResult, setAudioResult] = useState<AudioMasterResult | null>(null);
+  const [youtubeResult, setYoutubeResult] = useState<YoutubeUploadResult | null>(null);
   const [transcribeBusy, setTranscribeBusy] = useState(false);
   const [audioBusy, setAudioBusy] = useState(false);
+  const [youtubeUploadBusy, setYoutubeUploadBusy] = useState(false);
+  const [youtubeStatus, setYoutubeStatus] = useState<YoutubeAccountStatus | null>(null);
+  const [youtubePlaylists, setYoutubePlaylists] = useState<YoutubePlaylist[]>([]);
+  const [loadingPlaylists, setLoadingPlaylists] = useState(false);
   const [autoTranscribeToken, setAutoTranscribeToken] = useState(0);
   const [autoAudioToken, setAutoAudioToken] = useState(0);
+  const tokenCounterRef = useRef(0);
   const pendingAutoAudioPathRef = useRef<string | null>(null);
-  const [loadingMedia, setLoadingMedia] = useState(false);
-  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [requestedMomentIdx, setRequestedMomentIdx] = useState<number | null>(null);
+
+  // Modais globais
+  const [seriesModal, setSeriesModal] = useState<{
+    open: boolean;
+    mode: "list" | "create";
+  }>({ open: false, mode: "list" });
+  const [settingsModal, setSettingsModal] = useState<{
+    open: boolean;
+    tab: "general" | "face" | "prompts" | "youtube";
+  }>({ open: false, tab: "general" });
+  const [contextModalOpen, setContextModalOpen] = useState(false);
+
   const [zoom, setZoom] = useState<number>(() => {
     const saved = Number(localStorage.getItem("creator_console_zoom"));
     return Number.isFinite(saved) && saved >= 0.7 && saved <= 1.6 ? saved : 1.0;
@@ -73,7 +95,6 @@ export default function App() {
     getCurrentWebview()
       .setZoom(zoom)
       .catch(() => {
-        // Fallback caso rode fora do Tauri (browser puro)
         document.documentElement.style.fontSize = `${Math.round(zoom * 16)}px`;
       });
     localStorage.setItem("creator_console_zoom", String(zoom));
@@ -106,102 +127,118 @@ export default function App() {
     };
   }, []);
 
-  const anyBusy = transcribeBusy || audioBusy;
-
-  const handleSelectGlobalVideo = async () => {
-    if (anyBusy) return;
-    const filePath = await api.pickVideoFile();
-    if (!filePath) return;
-    setLoadingMedia(true);
-    setMediaError(null);
+  const refreshYoutubePlaylists = useCallback(async () => {
+    setLoadingPlaylists(true);
     try {
-      const [info, scan] = await Promise.all([
-        api.probeMedia(filePath),
-        api.scanEpisodeFiles(filePath),
-      ]);
-
-      let loadedSegments: TranscriptSegment[] = [];
-      let loadedSeo: YoutubeSeoResult | null = null;
-      let loadedFrames: ExtractedFrame[] = [];
-      let loadedThumbs: ThumbnailResult[] = [];
-      let loadedAudio: AudioMasterResult | null = null;
-      let loadedEpisodeNumber: number | null = null;
-
-      if (scan.transcript_path) {
-        try {
-          const existingText = await api.readTextFile(scan.transcript_path);
-          const parsed = parseTranscriptText(existingText);
-          if (parsed.length > 0) loadedSegments = parsed;
-        } catch {
-          // Sem transcrição legível
-        }
-      }
-
-      if (scan.seo_path) {
-        try {
-          const seoText = await api.readTextFile(scan.seo_path);
-          const parsedSeo = parseSeoText(seoText);
-          if (parsedSeo) {
-            loadedSeo = parsedSeo.seo;
-            if (
-              parsedSeo.series_id &&
-              appData?.series.some((s) => s.id === parsedSeo.series_id)
-            ) {
-              setSelectedSeriesId(parsedSeo.series_id);
-            }
-            if (
-              typeof parsedSeo.episode_number === "number" &&
-              parsedSeo.episode_number >= 1
-            ) {
-              loadedEpisodeNumber = parsedSeo.episode_number;
-            }
-          }
-        } catch {
-          // Sem SEO legível
-        }
-      }
-
-      if (scan.reference_frames.length > 0) {
-        loadedFrames = scannedFramesToExtracted(scan.reference_frames);
-      }
-
-      if (scan.thumbnails.length > 0) {
-        loadedThumbs = scan.thumbnails.map((t) => ({
-          path: t.path,
-          width: t.width,
-          height: t.height,
-          size_bytes: t.size_bytes,
-          model: "",
-        }));
-      }
-
-      if (info.tracks[0]?.title?.toLowerCase().includes("final master")) {
-        loadedAudio = {
-          output_path: filePath,
-          mic_measured_lufs: "",
-          game_measured_lufs: null,
-        };
-      }
-
-      setSegments(loadedSegments);
-      setSeoResult(loadedSeo);
-      setExtractedFrames(loadedFrames);
-      setThumbnails(loadedThumbs);
-      setAudioResult(loadedAudio);
-      setEpisodeNumber(loadedEpisodeNumber);
-      setMediaInfo(info);
-      pendingAutoAudioPathRef.current = null;
-    } catch (err) {
-      setMediaError(String(err));
+      const list = await api.listYoutubePlaylists();
+      setYoutubePlaylists(Array.isArray(list) ? list : []);
+    } catch {
+      setYoutubePlaylists([]);
     } finally {
-      setLoadingMedia(false);
+      setLoadingPlaylists(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    api.getAppData().then((data) => {
+      setAppData(data);
+      if (data.series.length > 0) {
+        setSelectedSeriesId(data.series[0].id);
+      }
+    });
+    api
+      .getYoutubeStatus()
+      .then((status) => {
+        setYoutubeStatus(status);
+        if (status?.connected) {
+          void refreshYoutubePlaylists();
+        }
+      })
+      .catch(() => {
+        setYoutubeStatus({ has_client_secret: false, connected: false });
+      });
+  }, [refreshYoutubePlaylists]);
+
+  const anyBusy = transcribeBusy || audioBusy || youtubeUploadBusy;
+  const transcribeDone = !transcribeBusy && segments.length > 0;
+  const audioDone = !audioBusy && audioResult !== null;
+  const processDone = transcribeDone && audioDone;
+  const seoDone = seoResult !== null;
+  const thumbDone = thumbnails.length > 0;
+  const youtubeDone = youtubeResult !== null;
+  const anyModalOpen = seriesModal.open || settingsModal.open || contextModalOpen;
+
+  const activeSeries = appData?.series.find((s) => s.id === selectedSeriesId) ?? null;
+  const mediaFileName = mediaInfo
+    ? mediaInfo.path.split(/[\\/]/).pop() ?? mediaInfo.path
+    : null;
+
+  const triggerPendingProcessing = useCallback(
+    (targetPath: string, needsTranscribe: boolean, needsAudio: boolean) => {
+      if (needsTranscribe && needsAudio) {
+        pendingAutoAudioPathRef.current = targetPath;
+        setAutoTranscribeToken(++tokenCounterRef.current);
+        setAutoAudioToken(0);
+      } else if (needsTranscribe) {
+        pendingAutoAudioPathRef.current = null;
+        setAutoTranscribeToken(++tokenCounterRef.current);
+        setAutoAudioToken(0);
+      } else if (needsAudio) {
+        pendingAutoAudioPathRef.current = null;
+        setAutoTranscribeToken(0);
+        setAutoAudioToken(++tokenCounterRef.current);
+      } else {
+        pendingAutoAudioPathRef.current = null;
+        setAutoTranscribeToken(0);
+        setAutoAudioToken(0);
+      }
+    },
+    []
+  );
+
+  const handleStartEpisode = useCallback(
+    (prepared: PreparedEpisode) => {
+      setSelectedSeriesId(prepared.seriesId);
+      setEpisodeNumber(prepared.episodeNumber);
+      setSegments(prepared.segments);
+      setSeoResult(prepared.seoResult);
+      setExtractedFrames(prepared.extractedFrames);
+      setThumbnails(prepared.thumbnails);
+      setAudioResult(prepared.audioResult);
+      setYoutubeResult(prepared.youtubeResult);
+      setRequestedMomentIdx(null);
+      setMediaInfo(prepared.mediaInfo);
+
+      const needsTranscribe = prepared.segments.length === 0;
+      const needsAudio = prepared.audioResult === null;
+
+      if (needsTranscribe || needsAudio) {
+        setActiveStep("process");
+        triggerPendingProcessing(prepared.mediaInfo.path, needsTranscribe, needsAudio);
+      } else {
+        triggerPendingProcessing(prepared.mediaInfo.path, false, false);
+        setActiveStep(
+          !prepared.seoResult
+            ? "seo"
+            : prepared.thumbnails.length === 0
+              ? "thumbnail"
+              : "youtube"
+        );
+      }
+    },
+    [triggerPendingProcessing]
+  );
 
   const handleWavExtracted = useCallback((extractedMediaPath: string) => {
     if (pendingAutoAudioPathRef.current === extractedMediaPath) {
       pendingAutoAudioPathRef.current = null;
-      setAutoAudioToken((t) => t + 1);
+      setAutoAudioToken(++tokenCounterRef.current);
+    }
+  }, []);
+
+  const handleWavExtractAborted = useCallback((abortedMediaPath: string) => {
+    if (pendingAutoAudioPathRef.current === abortedMediaPath) {
+      pendingAutoAudioPathRef.current = null;
     }
   }, []);
 
@@ -213,25 +250,35 @@ export default function App() {
     setExtractedFrames([]);
     setThumbnails([]);
     setAudioResult(null);
+    setYoutubeResult(null);
     setEpisodeNumber(null);
-    setMediaError(null);
+    setRequestedMomentIdx(null);
     pendingAutoAudioPathRef.current = null;
+    setAutoTranscribeToken(0);
+    setAutoAudioToken(0);
+    setActiveStep("process");
   };
 
-  const activeSeries = appData?.series.find((s) => s.id === selectedSeriesId) ?? null;
+  const handleApplyContext = (nextSeriesId: string, nextEp: number | null) => {
+    setSelectedSeriesId(nextSeriesId);
+    setEpisodeNumber(nextEp);
+    if (mediaInfo && seoResult) {
+      const nextSeries = appData?.series.find((s) => s.id === nextSeriesId) ?? null;
+      const seoDoc = formatSeoText(seoResult, {
+        seriesId: nextSeriesId || undefined,
+        seriesName: nextSeries?.game_name,
+        episodeNumber: nextSeries ? nextEp : null,
+      });
+      api.saveTextFile(defaultSeoTextPath(mediaInfo.path), seoDoc).catch(() => {});
+    }
+  };
 
-  const mediaFileName = mediaInfo
-    ? mediaInfo.path.split(/[\\/]/).pop() ?? mediaInfo.path
-    : null;
-
-  useEffect(() => {
-    api.getAppData().then((data) => {
-      setAppData(data);
-      if (data.series.length > 0) {
-        setSelectedSeriesId(data.series[0].id);
-      }
-    });
-  }, []);
+  const handleGoToThumbnail = (momentIdx?: number) => {
+    if (typeof momentIdx === "number") {
+      setRequestedMomentIdx(momentIdx);
+    }
+    setActiveStep("thumbnail");
+  };
 
   if (!appData) {
     return (
@@ -242,276 +289,433 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-zinc-950 text-zinc-100">
-      {/* Sidebar minimalista: Episódio | Séries | Configurações */}
-      <aside className="w-56 shrink-0 border-r border-zinc-800 bg-zinc-900/60 flex flex-col">
-        <div className="flex items-center gap-2.5 border-b border-zinc-800 px-5 py-4">
-          <div className="rounded-lg bg-indigo-600 p-1.5 text-white">
-            <Youtube className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="text-sm font-bold text-white leading-tight">Creator Console</div>
-            <div className="text-[11px] text-zinc-400">YouTube Gameplay Studio</div>
-          </div>
-        </div>
-
-        <nav className="flex-1 p-3 space-y-1">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                className={`w-full flex items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium transition ${
-                  active
-                    ? "bg-indigo-600 text-white"
-                    : "text-zinc-400 hover:bg-zinc-800/80 hover:text-zinc-100"
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="w-4 h-4" />
-                  {item.label}
-                </span>
-                {item.id === "episode" && anyBusy && (
-                  <span
-                    className="h-2.5 w-2.5 rounded-full bg-emerald-400 animate-pulse"
-                    title="Processamento em andamento"
-                  />
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="border-t border-zinc-800 px-3 py-3 space-y-2">
-          <div className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/70 px-2 py-1">
-            <button
-              type="button"
-              onClick={() => setZoom((z) => clampZoom(z - 0.1))}
-              className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-              title="Diminuir zoom (Ctrl -)"
-            >
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom(1.0)}
-              className="px-2 text-xs font-mono text-zinc-300 hover:text-white"
-              title="Resetar zoom para 100% (Ctrl 0)"
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom((z) => clampZoom(z + 0.1))}
-              className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-              title="Aumentar zoom (Ctrl +)"
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="px-1 text-[11px] text-zinc-500">
-            v1.0 · Tauri 2 + React + Python GPU
-          </div>
-        </div>
-      </aside>
-
-      {/* Conteúdo principal */}
-      <div className="flex-1 flex flex-col overflow-hidden">
-        {/* Aba EPISÓDIO (Tela inicial de Série + Vídeo -> Painel horizontal das 4 etapas) */}
-        <div className={tab === "episode" ? "flex-1 flex flex-col overflow-hidden" : "hidden"}>
-          {/* Tela Inicial Minimalista (quando nenhum vídeo está selecionado ainda) */}
-          {!mediaInfo && (
-            <main className="flex-1 overflow-y-auto p-6">
-              <div className="mx-auto max-w-2xl space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h1 className="text-xl font-bold text-white">Novo Vídeo</h1>
-
-                  <div className="flex items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={handleSelectGlobalVideo}
-                      disabled={loadingMedia}
-                      className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-                    >
-                      {loadingMedia ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <FolderOpen className="w-4 h-4" />
-                      )}
-                      Selecionar Vídeo (.mkv)
-                    </button>
+    <div className="flex h-screen flex-col overflow-hidden bg-zinc-950 text-zinc-100">
+      {/* Barra Superior Unificada (Sem Sidebar) */}
+      <header className="shrink-0 border-b border-zinc-800 bg-zinc-900/85 px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          {/* Esquerda: Marca ou Contexto do Episódio */}
+          <div className="flex min-w-0 items-center gap-2.5">
+            {!mediaInfo ? (
+              <div className="flex items-center gap-2.5">
+                <div className="rounded-lg bg-indigo-600 p-1.5 text-white">
+                  <Youtube className="h-4 w-4" />
+                </div>
+                <div>
+                  <div className="text-sm font-bold leading-tight text-white">
+                    Creator Console
+                  </div>
+                  <div className="text-[10px] leading-tight text-zinc-400">
+                    YouTube Gameplay Studio
                   </div>
                 </div>
-
-                {mediaError && (
-                  <div className="rounded-lg border border-rose-800 bg-rose-950/50 px-3.5 py-2 text-xs text-rose-300">
-                    Erro ao ler vídeo: {mediaError}
-                  </div>
-                )}
-
-                <SeriesPage
-                  compact
-                  series={appData.series}
-                  selectedSeriesId={selectedSeriesId}
-                  onSelectSeries={(profile) => {
-                    if (profile) {
-                      setSelectedSeriesId(profile.id);
-                    } else {
-                      setSelectedSeriesId("");
-                    }
-                  }}
-                  onUpdated={(series) => setAppData({ ...appData, series })}
-                />
               </div>
-            </main>
-          )}
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={handleBackToStart}
+                  disabled={anyBusy}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
+                  title="Voltar para selecionar outro vídeo"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  Início
+                </button>
 
-          {/* Barra superior limpa quando o vídeo está aberto */}
-          {mediaInfo && (
-            <header className="shrink-0 border-b border-zinc-800 bg-zinc-900/80 px-5 py-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <button
-                    type="button"
-                    onClick={handleBackToStart}
-                    disabled={anyBusy}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50 shrink-0"
-                    title="Voltar para selecionar outro vídeo ou série"
+                <div className="flex min-w-0 items-center gap-2">
+                  <Film className="h-4 w-4 shrink-0 text-indigo-400" />
+                  <span
+                    className="max-w-[200px] truncate text-xs font-semibold text-zinc-100 xl:max-w-[280px]"
+                    title={mediaInfo.path}
                   >
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    Início
-                  </button>
-
-                  <div className="min-w-0 flex items-center gap-2">
-                    <Film className="w-4 h-4 text-indigo-400 shrink-0" />
-                    <span
-                      className="truncate text-sm font-semibold text-zinc-100"
-                      title={mediaInfo.path}
-                    >
-                      {mediaFileName}
-                    </span>
-                    <span className="text-xs font-mono text-zinc-500 shrink-0">
-                      {formatTimestamp(mediaInfo.duration)}
-                    </span>
-                  </div>
+                    {mediaFileName}
+                  </span>
+                  <span className="hidden shrink-0 font-mono text-[11px] text-zinc-500 sm:inline">
+                    {formatTimestamp(mediaInfo.duration)}
+                  </span>
                 </div>
 
-                {/* Série (com capa se houver) e Episódio */}
-                <div className="flex items-center gap-2 shrink-0">
-                  {activeSeries?.cover_path && (
+                {/* Badge clicável de Série / Ep # */}
+                <button
+                  type="button"
+                  onClick={() => setContextModalOpen(true)}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950/90 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-indigo-500"
+                  title="Clique para alterar série ou número do episódio"
+                >
+                  {activeSeries?.cover_path ? (
                     <img
                       src={api.toAssetUrl(activeSeries.cover_path)}
                       alt={activeSeries.game_name}
-                      className="h-7 w-7 rounded-md border border-zinc-700 object-cover"
+                      className="h-4 w-4 rounded-xs object-cover"
                     />
+                  ) : (
+                    <Gamepad2 className="h-3.5 w-3.5 text-indigo-400" />
                   )}
-                  <select
-                    value={selectedSeriesId}
-                    onChange={(e) => {
-                      const id = e.target.value;
-                      setSelectedSeriesId(id);
-                    }}
-                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs font-medium text-zinc-100"
-                  >
-                    <option value="">Sem série</option>
-                    {appData.series.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.game_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+                  <span className="max-w-[140px] truncate">
+                    {activeSeries
+                      ? `${activeSeries.game_name}${episodeNumber ? ` · Ep #${String(episodeNumber).padStart(2, "0")}` : " · Ep ?"}`
+                      : "Vídeo avulso"}
+                  </span>
+                </button>
+              </>
+            )}
+          </div>
 
-              {mediaError && (
-                <div className="mt-1.5 text-xs text-rose-400">Erro ao ler vídeo: {mediaError}</div>
-              )}
-            </header>
+          {/* Centro: Stepper Horizontal de 3 Etapas (quando um vídeo está aberto) */}
+          {mediaInfo && (
+            <nav
+              aria-label="Etapas do episódio"
+              className="flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-950/90 p-1"
+            >
+              {[
+                {
+                  id: "process" as EpisodeStepId,
+                  label: "1. Processamento",
+                  icon: Cpu,
+                  busy: transcribeBusy || audioBusy,
+                  done: processDone,
+                  badge: null as string | null,
+                },
+                {
+                  id: "seo" as EpisodeStepId,
+                  label: "2. SEO",
+                  icon: Sparkles,
+                  busy: false,
+                  done: seoDone,
+                  badge: null as string | null,
+                },
+                {
+                  id: "thumbnail" as EpisodeStepId,
+                  label: "3. Thumbnail",
+                  icon: ImageIcon,
+                  busy: false,
+                  done: thumbDone,
+                  badge: thumbnails.length > 0 ? String(thumbnails.length) : null,
+                },
+                {
+                  id: "youtube" as EpisodeStepId,
+                  label: "4. YouTube",
+                  icon: Youtube,
+                  busy: youtubeUploadBusy,
+                  done: youtubeDone,
+                  badge: null as string | null,
+                },
+              ].map((step) => {
+                const Icon = step.icon;
+                const active = activeStep === step.id;
+                return (
+                  <button
+                    key={step.id}
+                    type="button"
+                    onClick={() => setActiveStep(step.id)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                      active
+                        ? "bg-indigo-600 text-white shadow-sm"
+                        : "text-zinc-400 hover:bg-zinc-800/80 hover:text-zinc-100"
+                    }`}
+                  >
+                    {step.busy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-300" />
+                    ) : step.done ? (
+                      <CheckCircle2
+                        className={`h-3.5 w-3.5 ${
+                          active ? "text-emerald-200" : "text-emerald-400"
+                        }`}
+                      />
+                    ) : (
+                      <Icon className="h-3.5 w-3.5" />
+                    )}
+                    <span>{step.label}</span>
+                    {step.badge && (
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                          active
+                            ? "bg-white/20 text-white"
+                            : "bg-emerald-950/70 text-emerald-300"
+                        }`}
+                      >
+                        {step.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
           )}
 
-          {/* Painel único em faixas horizontais de largura total (zero espaço desperdiçado) */}
-          <main className={mediaInfo ? "flex-1 overflow-y-auto p-5" : "hidden"}>
-            <div className="w-full space-y-5">
-              {/* Faixa 1: Processamento automático lado a lado (Transcrição + Áudio) */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
-                <TranscribePage
-                  settings={appData.settings}
-                  series={appData.series}
-                  selectedSeriesId={selectedSeriesId}
-                  mediaInfo={mediaInfo}
-                  segments={segments}
-                  onSegmentsChange={setSegments}
-                  onBusyChange={setTranscribeBusy}
-                  autoStartToken={autoTranscribeToken}
-                  onWavExtracted={handleWavExtracted}
-                />
+          {/* Direita: Séries, Configurações e Zoom */}
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSeriesModal({ open: true, mode: "list" })}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-800/70 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+              title="Gerenciar séries"
+            >
+              <Gamepad2 className="h-3.5 w-3.5 text-indigo-400" />
+              <span className="hidden md:inline">Séries</span>
+            </button>
 
-                <AudioMasterPage
-                  settings={appData.settings}
-                  mediaInfo={mediaInfo}
-                  audioResult={audioResult}
-                  onAudioResultChange={setAudioResult}
-                  onBusyChange={setAudioBusy}
-                  autoStartToken={autoAudioToken}
-                />
+            <button
+              type="button"
+              onClick={() => setSettingsModal({ open: true, tab: "general" })}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-800/70 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+              title="Configurações globais"
+            >
+              <Settings className="h-3.5 w-3.5 text-zinc-300" />
+              <span className="hidden md:inline">Configurações</span>
+            </button>
+
+            <div className="ml-1 flex items-center rounded-lg border border-zinc-800 bg-zinc-950/80 px-1 py-0.5">
+              <button
+                type="button"
+                onClick={() => setZoom((z) => clampZoom(z - 0.1))}
+                className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                title="Diminuir zoom (Ctrl -)"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom(1.0)}
+                className="px-1.5 font-mono text-[11px] text-zinc-300 hover:text-white"
+                title="Resetar zoom para 100% (Ctrl 0)"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => clampZoom(z + 0.1))}
+                className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                title="Aumentar zoom (Ctrl +)"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* Tela Inicial: Novo Vídeo */}
+      {!mediaInfo && (
+        <NewEpisodeSetup
+          series={appData.series}
+          selectedSeriesId={selectedSeriesId}
+          onSelectedSeriesIdChange={setSelectedSeriesId}
+          onOpenSeriesModal={(mode) => setSeriesModal({ open: true, mode })}
+          onStartEpisode={handleStartEpisode}
+          disableDragDrop={anyModalOpen}
+          youtubeConnected={Boolean(youtubeStatus?.connected)}
+        />
+      )}
+
+      {/* Workspace do Episódio: 3 Etapas montadas em background */}
+      {mediaInfo && (
+        <main className="flex-1 overflow-y-auto p-5">
+          {/* Etapa 1: Processamento (Transcrição + Masterização de Áudio) */}
+          <div className={activeStep === "process" ? "space-y-4" : "hidden"}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-white">Processamento do Vídeo</h2>
+                <p className="text-xs text-zinc-400">
+                  Transcrição e masterização de áudio rodam em paralelo seguro (a masterização
+                  inicia logo após extrair o áudio).
+                </p>
               </div>
 
-              {/* Faixa 2: SEO + Thumbnail ocupando 100% da largura da tela */}
-              <YoutubeSeoPage
+              <div className="flex shrink-0 items-center gap-2">
+                {(!transcribeDone || !audioDone) && !anyBusy && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      triggerPendingProcessing(mediaInfo.path, !transcribeDone, !audioDone)
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-700/70 bg-emerald-600/20 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-600/30"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    Processar pendentes
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setActiveStep("seo")}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                    transcribeDone
+                      ? "bg-indigo-600 text-white hover:bg-indigo-500"
+                      : "border border-zinc-700 bg-zinc-800 text-zinc-300 hover:bg-zinc-700"
+                  }`}
+                >
+                  <span>Ir para SEO</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-2">
+              <TranscribePage
                 settings={appData.settings}
                 series={appData.series}
                 selectedSeriesId={selectedSeriesId}
-                episodeNumber={activeSeries ? episodeNumber : 0}
-                onEpisodeNumberChange={setEpisodeNumber}
+                mediaInfo={mediaInfo}
                 segments={segments}
-                transcribeBusy={transcribeBusy}
-                seoResult={seoResult}
-                onSeoResult={(res) => {
-                  setSeoResult(res);
-                  if (mediaInfo) {
-                    const seoDoc = formatSeoText(res, {
-                      seriesId: selectedSeriesId || undefined,
-                      seriesName: activeSeries?.game_name,
-                      episodeNumber: activeSeries ? episodeNumber : null,
-                    });
-                    api.saveTextFile(defaultSeoTextPath(mediaInfo.path), seoDoc).catch(() => {});
-                  }
-                }}
-                thumbnailSection={
-                  <ThumbnailPage
-                    embedded
-                    settings={appData.settings}
-                    faceRefs={appData.face_refs ?? []}
-                    onGoToSettings={() => setTab("settings")}
-                    series={appData.series}
-                    selectedSeriesId={selectedSeriesId}
-                    episodeNumber={activeSeries ? (episodeNumber ?? 0) : 0}
-                    mediaInfo={mediaInfo}
-                    seoResult={seoResult}
-                    frames={extractedFrames}
-                    onFramesChange={setExtractedFrames}
-                    thumbnails={thumbnails}
-                    onThumbnailsChange={setThumbnails}
-                  />
-                }
+                onSegmentsChange={setSegments}
+                onBusyChange={setTranscribeBusy}
+                autoStartToken={autoTranscribeToken}
+                onWavExtracted={handleWavExtracted}
+                onWavExtractAborted={handleWavExtractAborted}
+              />
+
+              <AudioMasterPage
+                settings={appData.settings}
+                mediaInfo={mediaInfo}
+                audioResult={audioResult}
+                onAudioResultChange={setAudioResult}
+                onBusyChange={setAudioBusy}
+                autoStartToken={autoAudioToken}
               />
             </div>
-          </main>
-        </div>
+          </div>
 
-        {/* Aba CONFIGURAÇÕES */}
-        <main className={tab === "settings" ? "flex-1 overflow-y-auto p-6" : "hidden"}>
-          <SettingsPage
-            settings={appData.settings}
-            faceRefs={appData.face_refs ?? []}
-            onSaved={(settings) => setAppData({ ...appData, settings })}
-            onFaceRefsUpdated={(face_refs) => setAppData({ ...appData, face_refs })}
-          />
+          {/* Etapa 2: SEO do YouTube */}
+          <div className={activeStep === "seo" ? "space-y-4" : "hidden"}>
+            <YoutubeSeoPage
+              settings={appData.settings}
+              series={appData.series}
+              selectedSeriesId={selectedSeriesId}
+              episodeNumber={activeSeries ? episodeNumber : 0}
+              segments={segments}
+              transcribeBusy={transcribeBusy}
+              seoResult={seoResult}
+              onSeoResult={(res) => {
+                setSeoResult(res);
+                const seoDoc = formatSeoText(res, {
+                  seriesId: selectedSeriesId || undefined,
+                  seriesName: activeSeries?.game_name,
+                  episodeNumber: activeSeries ? episodeNumber : null,
+                });
+                api.saveTextFile(defaultSeoTextPath(mediaInfo.path), seoDoc).catch(() => {});
+              }}
+              onOpenContextModal={() => setContextModalOpen(true)}
+              onOpenPromptsSettings={() =>
+                setSettingsModal({ open: true, tab: "prompts" })
+              }
+              onGoToThumbnail={handleGoToThumbnail}
+            />
+          </div>
+
+          {/* Etapa 3: Thumbnail */}
+          <div className={activeStep === "thumbnail" ? "space-y-4" : "hidden"}>
+            <ThumbnailPage
+              settings={appData.settings}
+              faceRefs={appData.face_refs ?? []}
+              onFaceRefsUpdated={(face_refs) => setAppData({ ...appData, face_refs })}
+              series={appData.series}
+              selectedSeriesId={selectedSeriesId}
+              episodeNumber={activeSeries ? (episodeNumber ?? 0) : 0}
+              mediaInfo={mediaInfo}
+              seoResult={seoResult}
+              frames={extractedFrames}
+              onFramesChange={setExtractedFrames}
+              thumbnails={thumbnails}
+              onThumbnailsChange={setThumbnails}
+              onGoToSeo={() => setActiveStep("seo")}
+              onGoToYoutube={() => setActiveStep("youtube")}
+              requestedMomentIndex={requestedMomentIdx}
+              onConsumeRequestedMoment={() => setRequestedMomentIdx(null)}
+            />
+          </div>
+
+          {/* Etapa 4: Publicar no YouTube */}
+          <div className={activeStep === "youtube" ? "space-y-4" : "hidden"}>
+            <YoutubeUploadPage
+              mediaInfo={mediaInfo}
+              series={appData.series}
+              selectedSeriesId={selectedSeriesId}
+              audioResult={audioResult}
+              seoResult={seoResult}
+              thumbnails={thumbnails}
+              youtubeStatus={youtubeStatus}
+              playlists={youtubePlaylists}
+              loadingPlaylists={loadingPlaylists}
+              onRefreshPlaylists={() => void refreshYoutubePlaylists()}
+              onOpenYoutubeSettings={() =>
+                setSettingsModal({ open: true, tab: "youtube" })
+              }
+              onGoToSeo={() => setActiveStep("seo")}
+              youtubeResult={youtubeResult}
+              onYoutubeResultChange={(res) => {
+                setYoutubeResult(res);
+                if (res) {
+                  api
+                    .saveTextFile(
+                      defaultYoutubeResultPath(mediaInfo.path),
+                      JSON.stringify(res, null, 2)
+                    )
+                    .catch(() => {});
+                }
+              }}
+              onBusyChange={setYoutubeUploadBusy}
+            />
+          </div>
         </main>
-      </div>
+      )}
+
+      {/* Modais Globais */}
+      <SeriesModal
+        open={seriesModal.open}
+        initialMode={seriesModal.mode}
+        onClose={() => setSeriesModal((s) => ({ ...s, open: false }))}
+        series={appData.series}
+        selectedSeriesId={selectedSeriesId}
+        onUpdated={(series) => {
+          setAppData({ ...appData, series });
+          if (selectedSeriesId && !series.some((s) => s.id === selectedSeriesId)) {
+            setSelectedSeriesId("");
+          }
+        }}
+        onSelectSeries={(profile) => {
+          setSelectedSeriesId(profile.id);
+        }}
+        youtubeConnected={Boolean(youtubeStatus?.connected)}
+        playlists={youtubePlaylists}
+        loadingPlaylists={loadingPlaylists}
+        onRefreshPlaylists={() => void refreshYoutubePlaylists()}
+        onPlaylistCreated={(playlist) =>
+          setYoutubePlaylists((prev) => [
+            playlist,
+            ...prev.filter((p) => p.id !== playlist.id),
+          ])
+        }
+      />
+
+      <SettingsModal
+        open={settingsModal.open}
+        initialTab={settingsModal.tab}
+        onClose={() => setSettingsModal((s) => ({ ...s, open: false }))}
+        settings={appData.settings}
+        faceRefs={appData.face_refs ?? []}
+        onSaved={(settings) => setAppData({ ...appData, settings })}
+        onFaceRefsUpdated={(face_refs) => setAppData({ ...appData, face_refs })}
+        youtubeStatus={youtubeStatus}
+        onYoutubeStatusChange={(status) => {
+          setYoutubeStatus(status);
+          if (status.connected) {
+            void refreshYoutubePlaylists();
+          } else {
+            setYoutubePlaylists([]);
+          }
+        }}
+      />
+
+      <EpisodeContextModal
+        open={contextModalOpen}
+        onClose={() => setContextModalOpen(false)}
+        series={appData.series}
+        selectedSeriesId={selectedSeriesId}
+        episodeNumber={episodeNumber}
+        onApply={handleApplyContext}
+        onManageSeries={() => setSeriesModal({ open: true, mode: "list" })}
+      />
     </div>
   );
 }

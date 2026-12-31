@@ -1,10 +1,10 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
+  ArrowLeft,
+  ArrowRight,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Clock,
   Download,
   ExternalLink,
@@ -13,13 +13,13 @@ import {
   ImagePlus,
   Loader2,
   RefreshCw,
-  Settings,
   SlidersHorizontal,
   Smile,
   Sparkles,
   Trash2,
   UserCircle2,
 } from "lucide-react";
+import { Modal } from "../components/Modal";
 import {
   api,
   defaultThumbnailPath,
@@ -41,7 +41,7 @@ import type {
 interface Props {
   settings: AppSettings;
   faceRefs: string[];
-  onGoToSettings: () => void;
+  onFaceRefsUpdated: (refs: string[]) => void;
   series: SeriesProfile[];
   selectedSeriesId: string;
   episodeNumber: number;
@@ -51,7 +51,10 @@ interface Props {
   onFramesChange: (frames: ExtractedFrame[]) => void;
   thumbnails: ThumbnailResult[];
   onThumbnailsChange: (thumbs: ThumbnailResult[]) => void;
-  embedded?: boolean;
+  onGoToSeo: () => void;
+  onGoToYoutube: () => void;
+  requestedMomentIndex?: number | null;
+  onConsumeRequestedMoment?: () => void;
 }
 
 interface ReactionGroup {
@@ -128,7 +131,7 @@ const FINE_TUNE_STEPS = [
 export function ThumbnailPage({
   settings,
   faceRefs,
-  onGoToSettings,
+  onFaceRefsUpdated,
   series,
   selectedSeriesId,
   episodeNumber,
@@ -138,7 +141,10 @@ export function ThumbnailPage({
   onFramesChange,
   thumbnails,
   onThumbnailsChange,
-  embedded = false,
+  onGoToSeo,
+  onGoToYoutube,
+  requestedMomentIndex = null,
+  onConsumeRequestedMoment,
 }: Props) {
   const frameReqIdRef = useRef(0);
 
@@ -153,7 +159,7 @@ export function ThumbnailPage({
   const [extractingFrame, setExtractingFrame] = useState(false);
   const [refreshingDir, setRefreshingDir] = useState(false);
   const [frameError, setFrameError] = useState<string | null>(null);
-  const [showOptions, setShowOptions] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [reactionCategory, setReactionCategory] = useState<string>("all");
 
   const [expression, setExpression] = useState(
@@ -209,7 +215,8 @@ export function ThumbnailPage({
     if (seoResult?.highlight_moments?.[0]?.recommended_expression) {
       setExpression(seoResult.highlight_moments[0].recommended_expression);
     }
-  }, [seoResult]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seoResult?.highlight_moments]);
 
   const clampTimestamp = (sec: number): number => {
     const dur = mediaInfo?.duration ?? 0;
@@ -266,6 +273,17 @@ export function ThumbnailPage({
     setTimestampInput(formatted);
     void loadFrameAtTimestamp(moment.timestamp_seconds);
   };
+
+  // Atalho vindo da Etapa 2 (SEO): "Usar na Thumbnail ->"
+  useEffect(() => {
+    if (typeof requestedMomentIndex !== "number") return;
+    const moment = seoResult?.highlight_moments?.[requestedMomentIndex];
+    if (moment) {
+      handleSelectMoment(moment, requestedMomentIndex);
+    }
+    onConsumeRequestedMoment?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedMomentIndex, seoResult]);
 
   const handleLoadTypedTimestamp = (e: FormEvent) => {
     e.preventDefault();
@@ -368,6 +386,22 @@ export function ThumbnailPage({
     }
   };
 
+  const handleAddFaceRefs = async () => {
+    const picked = await api.pickImageFiles(true);
+    if (!picked.length) return;
+    let latest = faceRefs;
+    for (const p of picked) {
+      const updated = await api.addFaceRef(p);
+      latest = updated.face_refs;
+    }
+    onFaceRefsUpdated(latest);
+  };
+
+  const handleRemoveFaceRef = async (path: string) => {
+    const updated = await api.removeFaceRef(path);
+    onFaceRefsUpdated(updated.face_refs);
+  };
+
   const handleGenerate = async () => {
     setGenerating(true);
     setError(null);
@@ -435,56 +469,46 @@ export function ThumbnailPage({
   const statusText = generating
     ? "Gerando thumbnail 1280×720 no Nano Banana..."
     : !seoReady
-      ? "Bloqueado: finalize o SEO primeiro para selecionar 1 dos 3 momentos."
+      ? "Gere o SEO na Etapa 2 para liberar os momentos e a geração de thumbnail."
       : isDone
         ? episodeNumber > 0
           ? `${thumbnails.length} variação(ões) · Selo #${String(episodeNumber).padStart(2, "0")}`
           : `${thumbnails.length} variação(ões) · Sem selo de episódio`
         : selectedFrame
-          ? `Frame pronto (${selectedFrame.label}). Clique em Gerar.`
-          : "Escolha 1 momento abaixo ou informe o horário exato do vídeo.";
+          ? `Frame pronto (${selectedFrame.label}). Clique em Gerar Thumbnail.`
+          : "Escolha 1 momento sugerido, informe o horário exato ou importe um print.";
 
   return (
-    <section
-      className={
-        embedded
-          ? "flex flex-col rounded-xl border border-zinc-800/90 bg-zinc-950/60 p-4 space-y-3"
-          : "flex flex-col rounded-xl border border-zinc-800 bg-zinc-900/70 p-4 space-y-3"
-      }
-    >
-      {/* Cabeçalho Minimalista: Título + Opções + Ação */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <ImageIcon className="w-4 h-4 text-fuchsia-400 shrink-0" />
-          <h3 className="text-sm font-bold text-white truncate">
-            {embedded ? "Thumbnail" : "4. Thumbnail"}
-          </h3>
-          {isDone && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+    <section className="flex flex-col space-y-4 rounded-xl border border-zinc-800 bg-zinc-900/70 p-5">
+      {/* Cabeçalho Limpo */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <ImageIcon className="h-4 w-4 shrink-0 text-fuchsia-400" />
+          <h2 className="truncate text-base font-bold text-white">Thumbnail</h2>
+          {isDone && <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {seoReady && (
-            <button
-              type="button"
-              onClick={() => setShowOptions((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-700"
-              title="Opções de estilo e fotos do rosto"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              {showOptions ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-            </button>
-          )}
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setOptionsOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700"
+            title="Estilo extra e fotos do rosto"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>Ajustes</span>
+          </button>
 
           <button
             type="button"
-            onClick={handleGenerate}
+            onClick={() => void handleGenerate()}
             disabled={generating || !seoReady}
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
           >
             {generating ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
-              <Sparkles className="w-3.5 h-3.5" />
+              <Sparkles className="h-3.5 w-3.5" />
             )}
             {generating
               ? "Gerando..."
@@ -492,8 +516,19 @@ export function ThumbnailPage({
                 ? "Aguardando SEO..."
                 : isDone
                   ? "Nova variação"
-                  : "Gerar"}
+                  : "Gerar Thumbnail"}
           </button>
+
+          {isDone && (
+            <button
+              type="button"
+              onClick={onGoToYoutube}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+            >
+              <span>Ir para YouTube</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -503,7 +538,7 @@ export function ThumbnailPage({
           <div
             className={`h-full transition-all duration-300 ${
               generating
-                ? "bg-indigo-500 animate-pulse"
+                ? "animate-pulse bg-indigo-500"
                 : isDone
                   ? "bg-emerald-500"
                   : "bg-indigo-500"
@@ -511,447 +546,547 @@ export function ThumbnailPage({
             style={{ width: `${progressPct}%` }}
           />
         </div>
-        <p className="text-[11px] text-zinc-400 truncate" title={statusText}>
+        <p className="truncate text-[11px] text-zinc-400" title={statusText}>
           {statusText}
         </p>
       </div>
 
-      {/* 1. Momentos Sugeridos pelo SEO */}
-      {seoReady && seoResult?.highlight_moments && seoResult.highlight_moments.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="text-[11px] font-medium text-zinc-400">
-            1. Momentos sugeridos pelo SEO (clique para pré-visualizar o frame):
-          </div>
-          <div className="space-y-1.5">
-            {seoResult.highlight_moments.map((m, idx) => {
-              const active = selectedMomentIdx === idx;
-              return (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => handleSelectMoment(m, idx)}
-                  className={`w-full rounded-lg border p-2.5 text-left transition ${
-                    active
-                      ? "border-indigo-500 bg-indigo-950/40 ring-1 ring-indigo-500/40"
-                      : "border-zinc-800 bg-zinc-950 hover:border-indigo-500/70"
-                  }`}
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-[11px] font-semibold text-amber-400">
-                      {m.timestamp_label}
-                    </span>
-                    {m.recommended_expression && (
-                      <span className="text-[11px] text-indigo-300">
-                        {m.recommended_expression}
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-1 text-[11px] leading-relaxed text-zinc-300">
-                    {m.reason}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* 2. Frame de Referência: diretório .creator/thumbnail + múltiplos frames/prints */}
-      {seoReady && (
-        <div className="space-y-2.5 rounded-lg border border-zinc-800 bg-zinc-950/70 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-300">
-              <Clock className="w-3.5 h-3.5 text-emerald-400" />
-              2. Frame de referência
-            </span>
-            <div className="flex flex-wrap items-center gap-1">
-              {mediaInfo && (
-                <button
-                  type="button"
-                  onClick={() => void api.openPath(mediaInfo.path)}
-                  className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-700"
-                  title="Abrir o vídeo no player padrão do sistema para achar o horário exato"
-                >
-                  <ExternalLink className="w-3 h-3 text-indigo-400" />
-                  Player
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void handleImportManualBackground()}
-                className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700"
-                title="Importar um ou mais prints para .creator/thumbnail/"
-              >
-                <ImagePlus className="w-3 h-3" />
-                Importar print
-              </button>
-              {mediaInfo && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => void api.openThumbnailDir(mediaInfo.path)}
-                    className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700"
-                    title="Abrir pasta .creator/thumbnail/"
-                  >
-                    <FolderOpen className="w-3 h-3" />
-                    Pasta
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleRefreshThumbnailDir()}
-                    disabled={refreshingDir}
-                    className="inline-flex items-center rounded-md border border-zinc-700 bg-zinc-800 p-1 text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
-                    title="Recarregar arquivos da pasta .creator/thumbnail/"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${refreshingDir ? "animate-spin" : ""}`} />
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-
-          {mediaInfo && (
-            <form onSubmit={handleLoadTypedTimestamp} className="space-y-1.5">
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  value={timestampInput}
-                  onChange={(e) => {
-                    setTimestampInput(e.target.value);
-                    if (frameError) setFrameError(null);
-                  }}
-                  placeholder="Ex: 14:25 ou 00:14:25.5"
-                  aria-label="Horário do frame no vídeo"
-                  className="flex-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={extractingFrame || !timestampInput.trim()}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50 shrink-0"
-                >
-                  {extractingFrame ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                  )}
-                  Carregar frame
-                </button>
-              </div>
-              {mediaInfo.duration > 0 && (
-                <div className="flex items-center justify-between text-[10px] text-zinc-500">
-                  <span>Aceita MM:SS, HH:MM:SS ou com décimos (.5).</span>
-                  <span className="font-mono">
-                    00:00:00 – {formatTimestamp(mediaInfo.duration)}
-                  </span>
-                </div>
-              )}
-            </form>
-          )}
-
-          {frameError && (
-            <div className="rounded-md border border-rose-800/80 bg-rose-950/40 px-2.5 py-1.5 text-[11px] text-rose-300">
-              {frameError}
-            </div>
-          )}
-
-          {selectedFrame ? (
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <span className="text-[11px] font-medium text-emerald-400 truncate">
-                  {selectedFrame.label}
-                </span>
-                {selectedFrame.timestampSec !== undefined && (
-                  <div className="flex items-center gap-1">
-                    {FINE_TUNE_STEPS.map((b) => (
-                      <button
-                        key={b.label}
-                        type="button"
-                        disabled={extractingFrame}
-                        onClick={() => handleFineTune(b.delta)}
-                        className="inline-flex items-center rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-200 hover:border-indigo-500 disabled:opacity-50"
-                      >
-                        {b.delta < 0 && <ChevronLeft className="w-2.5 h-2.5" />}
-                        {b.label}
-                        {b.delta > 0 && <ChevronRight className="w-2.5 h-2.5" />}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-              <div className="relative overflow-hidden rounded-lg border border-emerald-700/60 bg-black">
-                <img
-                  src={api.toAssetUrl(selectedFrame.path)}
-                  alt="Frame selecionado como referência"
-                  className={`aspect-video w-full object-cover transition-opacity ${
-                    extractingFrame ? "opacity-50" : "opacity-100"
-                  }`}
-                />
-                {extractingFrame && (
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/30">
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-zinc-950/85 px-3 py-1 text-[11px] text-zinc-200">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
-                      Extraindo frame...
-                    </span>
-                  </div>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="flex aspect-video w-full flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-zinc-800 bg-zinc-950/40 p-4 text-center text-xs text-zinc-500">
-              {extractingFrame ? (
-                <>
-                  <Loader2 className="w-5 h-5 animate-spin text-emerald-400" />
-                  <span>Extraindo frame...</span>
-                </>
-              ) : (
-                <span>
-                  Clique em um momento sugerido, informe o horário do vídeo ou importe prints para <code>.creator/thumbnail/</code>.
-                </span>
-              )}
-            </div>
-          )}
-
-          {/* Galeria de frames e prints salvos em .creator/thumbnail/ */}
-          {frames.length > 0 && (
-            <div className="space-y-1.5 border-t border-zinc-800 pt-2">
-              <div className="text-[10px] text-zinc-400">
-                Arquivos em <span className="font-mono">.creator/thumbnail/</span> ({frames.length})
-              </div>
-              <div className="flex gap-1.5 overflow-x-auto pb-1">
-                {frames.map((item) => {
-                  const isActive = selectedFrame?.path === item.path;
-                  return (
-                    <div
-                      key={item.path}
-                      className={`group relative h-14 w-24 shrink-0 overflow-hidden rounded border transition ${
-                        isActive
-                          ? "border-emerald-500 ring-2 ring-emerald-500/40"
-                          : "border-zinc-700 hover:border-indigo-500"
-                      }`}
-                      title={item.label}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedMomentIdx(null);
-                          setSelectedFramePath(item.path);
-                        }}
-                        className="h-full w-full block"
-                      >
-                        <img
-                          src={api.toAssetUrl(item.path)}
-                          alt={item.label}
-                          className="h-full w-full object-cover"
-                        />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleDeleteFrame(item);
-                        }}
-                        className="absolute right-0.5 top-0.5 rounded bg-black/80 p-0.5 text-zinc-300 opacity-0 transition group-hover:opacity-100 hover:text-rose-400"
-                        title="Excluir arquivo de .creator/thumbnail/"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                      <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-black/70 px-1 py-0.5 text-[9px] font-mono text-zinc-200 truncate">
-                        {item.timestampSec !== undefined
-                          ? formatTimestampInput(item.timestampSec)
-                          : item.label}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 3. Reação do Rosto */}
-      {seoReady && (
-        <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950/70 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-300">
-              <Smile className="w-3.5 h-3.5 text-amber-400" />
-              3. Reação do rosto
-            </span>
-            {suggestedReaction && (
-              <button
-                type="button"
-                onClick={() => setExpression(suggestedReaction)}
-                className={`rounded-full border px-2 py-0.5 text-[10px] transition ${
-                  expression === suggestedReaction
-                    ? "border-amber-500 bg-amber-500/20 text-amber-300"
-                    : "border-zinc-700 bg-zinc-900 text-zinc-400 hover:border-amber-500/70 hover:text-amber-300"
-                }`}
-                title="Usar reação sugerida pelo SEO"
-              >
-                SEO: {suggestedReaction}
-              </button>
-            )}
-          </div>
-
-          <input
-            type="text"
-            value={expression}
-            onChange={(e) => setExpression(e.target.value)}
-            placeholder="Descreva a reação desejada para o rosto..."
-            className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-indigo-500 focus:outline-none"
-          />
-
-          {/* Abas de Categoria */}
-          <div className="flex flex-wrap gap-1">
-            <button
-              type="button"
-              onClick={() => setReactionCategory("all")}
-              className={`rounded px-2 py-0.5 text-[10px] font-medium transition ${
-                reactionCategory === "all"
-                  ? "bg-indigo-600 text-white"
-                  : "bg-zinc-800/80 text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              Todas
-            </button>
-            {REACTION_GROUPS.map((group) => (
-              <button
-                key={group.id}
-                type="button"
-                onClick={() => setReactionCategory(group.id)}
-                className={`rounded px-2 py-0.5 text-[10px] font-medium transition ${
-                  reactionCategory === group.id
-                    ? "bg-indigo-600 text-white"
-                    : "bg-zinc-800/80 text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                {group.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Chips de Reação */}
-          <div
-            className={`flex flex-wrap gap-1 ${
-              reactionCategory === "all" ? "max-h-32 overflow-y-auto pr-1" : ""
-            }`}
-          >
-            {visibleReactions.map((preset) => {
-              const active = expression.trim().toLowerCase() === preset.toLowerCase();
-              return (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => setExpression(preset)}
-                  className={`rounded-md border px-2 py-1 text-[10px] transition ${
-                    active
-                      ? "border-indigo-500 bg-indigo-500/20 text-indigo-200 font-medium"
-                      : "border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-indigo-500/70"
-                  }`}
-                >
-                  {preset}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Opções Retráteis: Estilo extra e Fotos do Rosto */}
-      {seoReady && showOptions && (
-        <div className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-950/70 p-3 text-xs">
-          <div className="space-y-1">
-            <label className="text-[11px] text-zinc-400">Estilo extra (opcional)</label>
-            <input
-              type="text"
-              value={extraStyle}
-              onChange={(e) => setExtraStyle(e.target.value)}
-              placeholder="Ex: clima sombrio, contraste dramático"
-              className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-indigo-500 focus:outline-none"
-            />
-          </div>
-
-          <button
-            type="button"
-            onClick={onGoToSettings}
-            className="w-full inline-flex items-center justify-between rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] text-zinc-300 hover:border-indigo-500"
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <UserCircle2 className="w-3.5 h-3.5 text-indigo-400" />
-              {faceRefs.length}/5 fotos do rosto cadastradas
-            </span>
-            <Settings className="w-3 h-3 text-zinc-500" />
-          </button>
-        </div>
-      )}
-
       {error && (
-        <div className="rounded-lg border border-rose-800 bg-rose-950/50 px-3 py-2 text-xs text-rose-300">
+        <div className="rounded-lg border border-rose-800 bg-rose-950/50 px-3.5 py-2 text-xs text-rose-300">
           {error}
         </div>
       )}
 
-      {/* Resultado 16:9 */}
-      {activeGenerated && (
-        <div className="space-y-2.5 border-t border-zinc-800 pt-3">
-          <div className="text-[11px] font-medium text-zinc-300">Thumbnail gerada</div>
-          <img
-            src={api.toAssetUrl(activeGenerated.path)}
-            alt="Thumbnail gerada"
-            className="aspect-video w-full rounded-lg border border-zinc-700 object-cover"
-          />
+      {!seoReady ? (
+        <div className="flex min-h-[280px] flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-zinc-800 bg-zinc-950/40 p-8 text-center">
+          <ImageIcon className="h-8 w-8 text-zinc-600" />
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-zinc-300">
+              Finalize a Etapa 2 (SEO) primeiro
+            </p>
+            <p className="text-xs text-zinc-500">
+              Os 3 momentos marcantes e as reações sugeridas pelo Gemini vêm do SEO do episódio.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onGoToSeo}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Ir para Etapa 2 (SEO)
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
+          {/* Coluna Esquerda (7 cols): Momentos + Frame de Referência */}
+          <div className="space-y-4 xl:col-span-7">
+            {seoResult?.highlight_moments && seoResult.highlight_moments.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-zinc-300">
+                  1. Momentos sugeridos pelo SEO
+                </div>
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
+                  {seoResult.highlight_moments.map((m, idx) => {
+                    const active = selectedMomentIdx === idx;
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => handleSelectMoment(m, idx)}
+                        className={`rounded-xl border p-3 text-left transition ${
+                          active
+                            ? "border-indigo-500 bg-indigo-950/40 ring-1 ring-indigo-500/40"
+                            : "border-zinc-800 bg-zinc-950 hover:border-indigo-500/70"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-[11px] font-semibold text-amber-400">
+                            {m.timestamp_label}
+                          </span>
+                          {m.recommended_expression && (
+                            <span className="truncate text-[10px] text-indigo-300">
+                              {m.recommended_expression}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1.5 line-clamp-3 text-[11px] leading-relaxed text-zinc-300">
+                          {m.reason}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <span className="text-[10px] text-zinc-400">
-              {activeGenerated.width}×{activeGenerated.height} ·{" "}
-              {(activeGenerated.size_bytes / 1024).toFixed(0)} KB
-            </span>
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                onClick={() => api.openPath(activeGenerated.path)}
-                className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700"
-              >
-                <ExternalLink className="w-3 h-3" />
-                Abrir
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveThumbnail}
-                className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
-              >
-                <Download className="w-3 h-3" />
-                Salvar
-              </button>
+            {/* Frame de Referência */}
+            <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/70 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-300">
+                  <Clock className="h-3.5 w-3.5 text-emerald-400" />
+                  2. Frame de referência
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {mediaInfo && (
+                    <button
+                      type="button"
+                      onClick={() => void api.openPath(mediaInfo.path)}
+                      className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-700"
+                      title="Abrir o vídeo no player padrão do sistema para achar o horário exato"
+                    >
+                      <ExternalLink className="h-3 w-3 text-indigo-400" />
+                      Player
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleImportManualBackground()}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700"
+                    title="Importar um ou mais prints para .creator/thumbnail/"
+                  >
+                    <ImagePlus className="h-3 w-3" />
+                    Importar print
+                  </button>
+                  {mediaInfo && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void api.openThumbnailDir(mediaInfo.path)}
+                        className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700"
+                        title="Abrir pasta .creator/thumbnail/"
+                      >
+                        <FolderOpen className="h-3 w-3" />
+                        Pasta
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleRefreshThumbnailDir()}
+                        disabled={refreshingDir}
+                        className="inline-flex items-center rounded-md border border-zinc-700 bg-zinc-800 p-1.5 text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
+                        title="Recarregar arquivos da pasta .creator/thumbnail/"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${refreshingDir ? "animate-spin" : ""}`}
+                        />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {mediaInfo && (
+                <form onSubmit={handleLoadTypedTimestamp} className="space-y-1.5">
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={timestampInput}
+                      onChange={(e) => {
+                        setTimestampInput(e.target.value);
+                        if (frameError) setFrameError(null);
+                      }}
+                      placeholder="Ex: 14:25 ou 00:14:25.5"
+                      aria-label="Horário do frame no vídeo"
+                      className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={extractingFrame || !timestampInput.trim()}
+                      className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      {extractingFrame ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                      )}
+                      Carregar frame
+                    </button>
+                  </div>
+                  {mediaInfo.duration > 0 && (
+                    <div className="flex items-center justify-between text-[10px] text-zinc-500">
+                      <span>Aceita MM:SS, HH:MM:SS ou com décimos (.5).</span>
+                      <span className="font-mono">
+                        00:00:00 – {formatTimestamp(mediaInfo.duration)}
+                      </span>
+                    </div>
+                  )}
+                </form>
+              )}
+
+              {frameError && (
+                <div className="rounded-md border border-rose-800/80 bg-rose-950/40 px-2.5 py-1.5 text-[11px] text-rose-300">
+                  {frameError}
+                </div>
+              )}
+
+              {selectedFrame ? (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="truncate text-xs font-medium text-emerald-400">
+                      {selectedFrame.label}
+                    </span>
+                    {selectedFrame.timestampSec !== undefined && (
+                      <div className="flex items-center gap-1">
+                        {FINE_TUNE_STEPS.map((b) => (
+                          <button
+                            key={b.label}
+                            type="button"
+                            disabled={extractingFrame}
+                            onClick={() => handleFineTune(b.delta)}
+                            className="inline-flex items-center rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-zinc-200 hover:border-indigo-500 disabled:opacity-50"
+                          >
+                            {b.delta < 0 && <ChevronLeft className="h-3 w-3" />}
+                            {b.label}
+                            {b.delta > 0 && <ChevronRight className="h-3 w-3" />}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="relative overflow-hidden rounded-xl border border-emerald-700/60 bg-black">
+                    <img
+                      src={api.toAssetUrl(selectedFrame.path)}
+                      alt="Frame selecionado como referência"
+                      className={`aspect-video w-full object-cover transition-opacity ${
+                        extractingFrame ? "opacity-50" : "opacity-100"
+                      }`}
+                    />
+                    {extractingFrame && (
+                      <div className="absolute inset-0 flex items-center justify-center bg-black/30">
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-zinc-950/85 px-3 py-1 text-xs text-zinc-200">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                          Extraindo frame...
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex aspect-video w-full flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-800 bg-zinc-950/40 p-6 text-center text-xs text-zinc-500">
+                  {extractingFrame ? (
+                    <>
+                      <Loader2 className="h-5 w-5 animate-spin text-emerald-400" />
+                      <span>Extraindo frame...</span>
+                    </>
+                  ) : (
+                    <span>
+                      Clique em um momento sugerido, informe o horário do vídeo ou importe prints
+                      para <code>.creator/thumbnail/</code>.
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {frames.length > 0 && (
+                <div className="space-y-1.5 border-t border-zinc-800 pt-3">
+                  <div className="text-[11px] text-zinc-400">
+                    Arquivos em <span className="font-mono">.creator/thumbnail/</span> (
+                    {frames.length})
+                  </div>
+                  <div className="flex gap-2 overflow-x-auto pb-1">
+                    {frames.map((item) => {
+                      const isActive = selectedFrame?.path === item.path;
+                      return (
+                        <div
+                          key={item.path}
+                          className={`group relative h-16 w-28 shrink-0 overflow-hidden rounded-lg border transition ${
+                            isActive
+                              ? "border-emerald-500 ring-2 ring-emerald-500/40"
+                              : "border-zinc-700 hover:border-indigo-500"
+                          }`}
+                          title={item.label}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedMomentIdx(null);
+                              setSelectedFramePath(item.path);
+                            }}
+                            className="block h-full w-full"
+                          >
+                            <img
+                              src={api.toAssetUrl(item.path)}
+                              alt={item.label}
+                              className="h-full w-full object-cover"
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDeleteFrame(item);
+                            }}
+                            className="absolute right-1 top-1 rounded bg-black/80 p-0.5 text-zinc-300 opacity-0 transition group-hover:opacity-100 hover:text-rose-400"
+                            title="Excluir arquivo de .creator/thumbnail/"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                          <div className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-black/75 px-1.5 py-0.5 font-mono text-[9px] text-zinc-200">
+                            {item.timestampSec !== undefined
+                              ? formatTimestampInput(item.timestampSec)
+                              : item.label}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
-          {savedMsg && <p className="text-[11px] text-emerald-400 truncate">{savedMsg}</p>}
+          {/* Coluna Direita (5 cols): Reação do Rosto + Resultado Gerado */}
+          <div className="space-y-4 xl:col-span-5">
+            {/* Reação do Rosto */}
+            <div className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/70 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-300">
+                  <Smile className="h-3.5 w-3.5 text-amber-400" />
+                  3. Reação do rosto
+                </span>
+                {suggestedReaction && (
+                  <button
+                    type="button"
+                    onClick={() => setExpression(suggestedReaction)}
+                    className={`rounded-full border px-2.5 py-0.5 text-[10px] transition ${
+                      expression === suggestedReaction
+                        ? "border-amber-500 bg-amber-500/20 text-amber-300"
+                        : "border-zinc-700 bg-zinc-900 text-zinc-400 hover:border-amber-500/70 hover:text-amber-300"
+                    }`}
+                    title="Usar reação sugerida pelo SEO"
+                  >
+                    SEO: {suggestedReaction}
+                  </button>
+                )}
+              </div>
 
-          {thumbnails.length > 1 && (
-            <div className="flex gap-1.5 overflow-x-auto pb-1">
-              {thumbnails.map((item) => (
+              <input
+                type="text"
+                value={expression}
+                onChange={(e) => setExpression(e.target.value)}
+                placeholder="Descreva a reação desejada para o rosto..."
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-zinc-100 focus:border-indigo-500 focus:outline-none"
+              />
+
+              <div className="flex flex-wrap gap-1">
                 <button
-                  key={item.path}
                   type="button"
-                  onClick={() => setActiveGenerated(item)}
-                  className={`h-11 w-20 shrink-0 overflow-hidden rounded border ${
-                    activeGenerated.path === item.path
-                      ? "border-indigo-500 ring-2 ring-indigo-500/40"
-                      : "border-zinc-700"
+                  onClick={() => setReactionCategory("all")}
+                  className={`rounded px-2 py-0.5 text-[10px] font-medium transition ${
+                    reactionCategory === "all"
+                      ? "bg-indigo-600 text-white"
+                      : "bg-zinc-800/80 text-zinc-400 hover:text-zinc-200"
                   }`}
                 >
-                  <img
-                    src={api.toAssetUrl(item.path)}
-                    alt="Variação"
-                    className="h-full w-full object-cover"
-                  />
+                  Todas
                 </button>
-              ))}
+                {REACTION_GROUPS.map((group) => (
+                  <button
+                    key={group.id}
+                    type="button"
+                    onClick={() => setReactionCategory(group.id)}
+                    className={`rounded px-2 py-0.5 text-[10px] font-medium transition ${
+                      reactionCategory === group.id
+                        ? "bg-indigo-600 text-white"
+                        : "bg-zinc-800/80 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    {group.label}
+                  </button>
+                ))}
+              </div>
+
+              <div
+                className={`flex flex-wrap gap-1.5 ${
+                  reactionCategory === "all" ? "max-h-36 overflow-y-auto pr-1" : ""
+                }`}
+              >
+                {visibleReactions.map((preset) => {
+                  const active = expression.trim().toLowerCase() === preset.toLowerCase();
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setExpression(preset)}
+                      className={`rounded-md border px-2 py-1 text-[10px] transition ${
+                        active
+                          ? "border-indigo-500 bg-indigo-500/20 font-medium text-indigo-200"
+                          : "border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-indigo-500/70"
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          )}
+
+            {/* Resultado Gerado 16:9 */}
+            <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/70 p-4">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-zinc-300">Thumbnail gerada</span>
+                {activeGenerated && (
+                  <span className="text-[11px] text-zinc-400">
+                    {activeGenerated.width}×{activeGenerated.height} ·{" "}
+                    {(activeGenerated.size_bytes / 1024).toFixed(0)} KB
+                  </span>
+                )}
+              </div>
+
+              {activeGenerated ? (
+                <>
+                  <img
+                    src={api.toAssetUrl(activeGenerated.path)}
+                    alt="Thumbnail gerada"
+                    className="aspect-video w-full rounded-xl border border-zinc-700 object-cover"
+                  />
+
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void api.openPath(activeGenerated.path)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      Abrir
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveThumbnail()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Salvar cópia
+                    </button>
+                  </div>
+
+                  {savedMsg && <p className="truncate text-[11px] text-emerald-400">{savedMsg}</p>}
+
+                  {thumbnails.length > 1 && (
+                    <div className="space-y-1.5 border-t border-zinc-800 pt-2.5">
+                      <div className="text-[11px] text-zinc-400">
+                        Variações ({thumbnails.length})
+                      </div>
+                      <div className="flex gap-2 overflow-x-auto pb-1">
+                        {thumbnails.map((item) => (
+                          <button
+                            key={item.path}
+                            type="button"
+                            onClick={() => setActiveGenerated(item)}
+                            className={`h-14 w-24 shrink-0 overflow-hidden rounded-lg border ${
+                              activeGenerated.path === item.path
+                                ? "border-indigo-500 ring-2 ring-indigo-500/40"
+                                : "border-zinc-700"
+                            }`}
+                          >
+                            <img
+                              src={api.toAssetUrl(item.path)}
+                              alt="Variação"
+                              className="h-full w-full object-cover"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="flex aspect-video w-full flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-800 bg-zinc-950/40 p-6 text-center text-xs text-zinc-500">
+                  <Sparkles className="h-6 w-6 text-zinc-600" />
+                  <span>Clique em "Gerar Thumbnail" para criar a capa 16:9.</span>
+                  <span className="text-[11px] text-zinc-600">
+                    Usando {faceRefs.length}/5 foto(s) de referência do rosto.
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
+
+      {/* Modal de Configurações da Thumbnail */}
+      <Modal
+        open={optionsOpen}
+        onClose={() => setOptionsOpen(false)}
+        title="Configurações da Thumbnail"
+        subtitle="Estilo extra para a geração e fotos de referência do seu rosto"
+        size="lg"
+        footer={
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setOptionsOpen(false)}
+              className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+            >
+              Concluir
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-5">
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-zinc-300">Estilo extra (opcional)</label>
+            <input
+              type="text"
+              value={extraStyle}
+              onChange={(e) => setExtraStyle(e.target.value)}
+              placeholder="Ex: clima sombrio, contraste dramático, luz azulada"
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+
+          <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                <UserCircle2 className="h-4 w-4 text-indigo-400" />
+                <span>Fotos de Referência do Rosto ({faceRefs.length}/5)</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleAddFaceRefs()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+              >
+                <ImagePlus className="h-3.5 w-3.5" />
+                Adicionar fotos
+              </button>
+            </div>
+
+            <p className="text-[11px] leading-relaxed text-zinc-400">
+              Essas fotos são globais e valem para todos os vídeos. Recomendado: 3 a 5 fotos bem
+              iluminadas em perfil 3/4 virado para a direita.
+            </p>
+
+            {faceRefs.length > 0 ? (
+              <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-5">
+                {faceRefs.map((path) => (
+                  <div
+                    key={path}
+                    className="group relative aspect-square overflow-hidden rounded-lg border border-zinc-700 bg-zinc-900"
+                  >
+                    <img
+                      src={api.toAssetUrl(path)}
+                      alt="Referência do rosto"
+                      className="h-full w-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleRemoveFaceRef(path)}
+                      className="absolute right-1 top-1 rounded bg-black/80 p-1 text-zinc-300 opacity-0 transition group-hover:opacity-100 hover:text-rose-400"
+                      title="Remover"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-lg border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-500">
+                Nenhuma foto de referência cadastrada ainda.
+              </div>
+            )}
+          </div>
+        </div>
+      </Modal>
     </section>
   );
 }
