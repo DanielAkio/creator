@@ -5,15 +5,23 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import httplib2
 import pytest
+from google.auth import exceptions as auth_exceptions
+from googleapiclient.errors import HttpError
 
 from ai_worker.youtube_upload import (
+    DRIVE_APPDATA_SCOPE,
+    SCOPES,
+    YOUTUBE_SCOPES,
     build_playlist_body,
     build_video_body,
     create_youtube_playlist,
+    disconnect_youtube_account,
     estimate_next_episode,
     extract_episode_number,
     get_youtube_status,
+    load_credentials_detailed,
     sanitize_youtube_tags,
     validate_client_secret_file,
 )
@@ -83,7 +91,198 @@ def test_validate_client_secret_file(tmp_path: Path) -> None:
 
 def test_get_youtube_status_when_missing_files(tmp_path: Path) -> None:
     status = get_youtube_status(tmp_path / "no_secret.json", tmp_path / "no_token.json")
-    assert status == {"has_client_secret": False, "connected": False}
+    assert status == {
+        "has_client_secret": False,
+        "connected": False,
+        "drive_connected": False,
+        "drive_needs_reconnect": False,
+    }
+
+
+def test_scopes_include_youtube_and_drive_appdata() -> None:
+    assert DRIVE_APPDATA_SCOPE in SCOPES
+    for scope in YOUTUBE_SCOPES:
+        assert scope in SCOPES
+
+
+def test_load_credentials_detailed_expired_and_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = tmp_path / "token.json"
+    token.write_text("{}", encoding="utf-8")
+
+    class FakeCreds:
+        valid = False
+        expired = True
+        refresh_token = "rt"
+        scopes = list(SCOPES)
+
+        def __init__(self, exc: Exception):
+            self._exc = exc
+
+        def refresh(self, _req) -> None:
+            raise self._exc
+
+    monkeypatch.setattr(
+        "ai_worker.youtube_upload.Credentials.from_authorized_user_file",
+        lambda _p: FakeCreds(auth_exceptions.RefreshError("invalid_grant")),
+    )
+    creds, meta = load_credentials_detailed(token)
+    assert creds is None
+    assert meta.get("token_expired") is True
+    assert "7 dias" in meta.get("error", "")
+
+    monkeypatch.setattr(
+        "ai_worker.youtube_upload.Credentials.from_authorized_user_file",
+        lambda _p: FakeCreds(auth_exceptions.TransportError("offline")),
+    )
+    creds2, meta2 = load_credentials_detailed(token)
+    assert creds2 is None
+    assert meta2.get("offline") is True
+    assert "Sem conexão" in meta2.get("error", "")
+
+
+def test_get_youtube_status_detects_missing_drive_scope_and_drive_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = tmp_path / "client_secret.json"
+    token = tmp_path / "token.json"
+    secret.write_text("{}", encoding="utf-8")
+    token.write_text("{}", encoding="utf-8")
+
+    class FakeRequest:
+        def __init__(self, payload: dict):
+            self._payload = payload
+
+        def execute(self) -> dict:
+            return self._payload
+
+    class FakeChannels:
+        def list(self, *, part: str, mine: bool):
+            return FakeRequest(
+                {
+                    "items": [
+                        {
+                            "id": "UC123",
+                            "snippet": {
+                                "title": "Meu Canal",
+                                "customUrl": "@meucanal",
+                                "thumbnails": {"default": {"url": "https://img/a.png"}},
+                            },
+                        }
+                    ]
+                }
+            )
+
+    class FakeYoutube:
+        def channels(self):
+            return FakeChannels()
+
+    monkeypatch.setattr(
+        "ai_worker.youtube_upload._build_youtube_service",
+        lambda _creds: FakeYoutube(),
+    )
+
+    # 1. Token without drive.appdata scope -> drive_needs_reconnect
+    class CredsNoDrive:
+        valid = True
+        expired = False
+        refresh_token = "rt"
+        scopes = list(YOUTUBE_SCOPES)
+
+    monkeypatch.setattr(
+        "ai_worker.youtube_upload.load_credentials_detailed",
+        lambda _p: (CredsNoDrive(), {}),
+    )
+    st_no_drive = get_youtube_status(secret, token)
+    assert st_no_drive["connected"] is True
+    assert st_no_drive["drive_connected"] is False
+    assert st_no_drive["drive_needs_reconnect"] is True
+
+    # 2. Token with full scopes + working Drive
+    class CredsFull:
+        valid = True
+        expired = False
+        refresh_token = "rt"
+        scopes = list(SCOPES)
+
+    class FakeDriveOk:
+        def about(self):
+            class About:
+                def get(self, *, fields: str):
+                    assert "emailAddress" in fields
+                    return FakeRequest(
+                        {"user": {"emailAddress": "criador@gmail.com", "displayName": "Criador"}}
+                    )
+
+            return About()
+
+        def files(self):
+            class Files:
+                def list(self, **kwargs):
+                    assert kwargs["spaces"] == "appDataFolder"
+                    return FakeRequest({"files": []})
+
+            return Files()
+
+    monkeypatch.setattr(
+        "ai_worker.youtube_upload.load_credentials_detailed",
+        lambda _p: (CredsFull(), {}),
+    )
+    monkeypatch.setattr(
+        "ai_worker.drive_sync._build_drive_service",
+        lambda _creds: FakeDriveOk(),
+    )
+    st_ok = get_youtube_status(secret, token)
+    assert st_ok["connected"] is True
+    assert st_ok["drive_connected"] is True
+    assert st_ok["drive_needs_reconnect"] is False
+    assert st_ok["drive_email"] == "criador@gmail.com"
+    assert st_ok["is_brand_account"] is False
+
+    # 3. Drive API disabled -> actionable 403 accessNotConfigured message
+    disabled_body = json.dumps(
+        {
+            "error": {
+                "code": 403,
+                "message": "Google Drive API has not been used in project 123 before or it is disabled.",
+                "errors": [{"reason": "accessNotConfigured"}],
+            }
+        }
+    ).encode("utf-8")
+    http_err = HttpError(httplib2.Response({"status": "403"}), disabled_body)
+
+    class FakeDriveDisabled:
+        def about(self):
+            class About:
+                def get(self, *, fields: str):
+                    class ErrReq:
+                        def execute(self):
+                            raise http_err
+
+                    return ErrReq()
+
+            return About()
+
+    monkeypatch.setattr(
+        "ai_worker.drive_sync._build_drive_service",
+        lambda _creds: FakeDriveDisabled(),
+    )
+    st_disabled = get_youtube_status(secret, token)
+    assert st_disabled["connected"] is True
+    assert st_disabled["drive_connected"] is False
+    assert st_disabled["drive_needs_reconnect"] is False
+    assert "Google Drive API não está ativada" in st_disabled["drive_error"]
+
+    # 4. Disconnect clears token and returns unified disconnected flags
+    disc = disconnect_youtube_account(secret, token)
+    assert disc == {
+        "has_client_secret": True,
+        "connected": False,
+        "drive_connected": False,
+        "drive_needs_reconnect": False,
+    }
+    assert not token.exists()
 
 
 def test_build_playlist_body_validates_and_clamps() -> None:

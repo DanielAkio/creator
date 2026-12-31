@@ -8,6 +8,7 @@ import os
 import sys
 from pathlib import Path
 
+from ai_worker.drive_sync import sync_app_data
 from ai_worker.gemini_seo import (
     generate_series_info,
     generate_youtube_seo,
@@ -88,6 +89,13 @@ def main() -> None:
     p_yt_up.add_argument("--client-secret", required=True)
     p_yt_up.add_argument("--token", required=True)
     p_yt_up.add_argument("--request-json", required=True)
+
+    # Subcomando: drive-sync
+    p_drive = sub.add_parser("drive-sync")
+    p_drive.add_argument("--client-secret", required=True)
+    p_drive.add_argument("--token", required=True)
+    p_drive.add_argument("--app-data-dir", required=True)
+    p_drive.add_argument("--mode", choices=("auto", "push", "pull"), default="auto")
 
     args = parser.parse_args()
 
@@ -200,6 +208,15 @@ def main() -> None:
                 Path(args.token),
                 req,
                 emit=emit_json,
+            )
+            emit_json({"type": "done", "data": result})
+
+        elif args.command == "drive-sync":
+            result = sync_app_data(
+                Path(args.client_secret),
+                Path(args.token),
+                Path(args.app_data_dir),
+                mode=args.mode,
             )
             emit_json({"type": "done", "data": result})
 
