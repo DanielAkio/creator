@@ -4,8 +4,8 @@ Aplicativo desktop poliglota (**Tauri 2 / Rust + React / TypeScript / Tailwind +
 
 ## Arquitetura
 - **Frontend (`src/`)**: React 19 + TypeScript + Tailwind CSS 4 + Vite
-- **Desktop Core & Mídia (`src-tauri/`)**: Rust + Tauri 2.13 (diálogos nativos, persistência em `%APPDATA%\CreatorConsole\config.json`, FFmpeg/FFprobe e bridge NDJSON)
-- **Motor de IA (`ai_worker/`)**: Python 3.13 (`uv`) com `Qwen3-ASR 1.7B` (GPU/CPU automático) + `Silero VAD` e SDK oficial `google-genai`
+- **Desktop Core & Mídia (`src-tauri/`)**: Rust + Tauri 2.13 (diálogos nativos, persistência portátil em `%APPDATA%\CreatorConsole\config.json`, FFmpeg/FFprobe e bridge NDJSON)
+- **Motor de IA & Google APIs (`ai_worker/`)**: Python 3.13 (`uv`) com `Qwen3-ASR 1.7B` (GPU/CPU automático) + `Silero VAD`, SDK oficial `google-genai` e login Google unificado (**YouTube Data API v3** + **Google Drive API `drive.appdata`** para sincronizar séries, capas, referências de rosto, prompts, configurações e `gemini_api_key`)
 
 ## Como rodar (Modo Desenvolvimento)
 ```powershell

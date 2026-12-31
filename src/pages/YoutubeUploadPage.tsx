@@ -22,10 +22,10 @@ import { Modal } from "../components/Modal";
 import { api, formatTimestamp } from "../lib/tauri";
 import type {
   AudioMasterResult,
+  GoogleAccountStatus,
   MediaInfo,
   SeriesProfile,
   ThumbnailResult,
-  YoutubeAccountStatus,
   YoutubePlaylist,
   YoutubeSeoResult,
   YoutubeUploadResult,
@@ -46,7 +46,7 @@ interface Props {
   audioResult: AudioMasterResult | null;
   seoResult: YoutubeSeoResult | null;
   thumbnails: ThumbnailResult[];
-  youtubeStatus: YoutubeAccountStatus | null;
+  youtubeStatus: GoogleAccountStatus | null;
   playlists: YoutubePlaylist[];
   loadingPlaylists: boolean;
   onRefreshPlaylists: () => void;
@@ -294,8 +294,8 @@ export function YoutubeUploadPage({
           <div className="flex items-center gap-2.5 text-xs text-amber-200">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
             <span>
-              Conecte sua conta do YouTube (OAuth 2.0) para subir o vídeo, thumbnail e adicionar à
-              playlist diretamente do app.
+              Conecte sua Conta Google (YouTube + Drive) para subir o vídeo, thumbnail, adicionar à
+              playlist e sincronizar suas séries na nuvem.
             </span>
           </div>
           <button
@@ -304,7 +304,7 @@ export function YoutubeUploadPage({
             className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
           >
             <Youtube className="h-3.5 w-3.5" />
-            Conectar conta do YouTube
+            Conectar Conta Google
           </button>
         </div>
       )}
@@ -746,7 +746,7 @@ export function YoutubeUploadPage({
             ) : (
               <Youtube className="h-3.5 w-3.5 text-rose-400" />
             )}
-            Gerenciar conta do YouTube
+            Gerenciar Conta Google (YouTube + Drive)
           </button>
         </div>
       </Modal>

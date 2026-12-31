@@ -7,15 +7,17 @@ import type {
   AudioMasterResult,
   AudioPreset,
   AudioPreviewPair,
+  DriveSyncResponse,
   EpisodeFilesScan,
   ExtractedFrame,
+  GoogleAccountStatus,
   HighlightMoment,
+  LocalDriveSyncState,
   MediaInfo,
   ScannedFrame,
   SeriesProfile,
   ThumbnailResult,
   TranscriptSegment,
-  YoutubeAccountStatus,
   YoutubeEpisodeEstimate,
   YoutubePlaylist,
   YoutubeSeoResult,
@@ -169,13 +171,17 @@ export const api = {
     }) => void
   ): Promise<UnlistenFn> => listen("transcribe-event", (e) => cb(e.payload as never)),
 
-  getYoutubeStatus: () => invoke<YoutubeAccountStatus>("get_youtube_status_cmd"),
+  getYoutubeStatus: () => invoke<GoogleAccountStatus>("get_youtube_status_cmd"),
   importYoutubeClientSecret: (sourcePath: string) =>
-    invoke<YoutubeAccountStatus>("import_youtube_client_secret_cmd", { sourcePath }),
+    invoke<GoogleAccountStatus>("import_youtube_client_secret_cmd", { sourcePath }),
   removeYoutubeClientSecret: () =>
-    invoke<YoutubeAccountStatus>("remove_youtube_client_secret_cmd"),
-  connectYoutube: () => invoke<YoutubeAccountStatus>("connect_youtube_cmd"),
-  disconnectYoutube: () => invoke<YoutubeAccountStatus>("disconnect_youtube_cmd"),
+    invoke<GoogleAccountStatus>("remove_youtube_client_secret_cmd"),
+  connectYoutube: () => invoke<GoogleAccountStatus>("connect_youtube_cmd"),
+  disconnectYoutube: () => invoke<GoogleAccountStatus>("disconnect_youtube_cmd"),
+  syncGoogleDrive: (mode: "auto" | "push" | "pull" = "auto") =>
+    invoke<DriveSyncResponse>("sync_google_drive_cmd", { mode }),
+  getDriveSyncState: () =>
+    invoke<LocalDriveSyncState | null>("get_drive_sync_state_cmd"),
   listYoutubePlaylists: () => invoke<YoutubePlaylist[]>("list_youtube_playlists_cmd"),
   createYoutubePlaylist: (req: {
     title: string;

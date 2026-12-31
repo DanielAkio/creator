@@ -34,6 +34,7 @@ export interface AppData {
   series: SeriesProfile[];
   face_refs: string[];
   face_expressions: FaceExpression[];
+  updated_at_ms?: number;
 }
 
 export interface AudioTrack {
@@ -136,13 +137,53 @@ export interface EpisodeFilesScan {
   thumbnails: ScannedThumbnail[];
 }
 
-export interface YoutubeAccountStatus {
+export interface GoogleAccountStatus {
   has_client_secret: boolean;
   connected: boolean;
+  drive_connected: boolean;
+  drive_needs_reconnect?: boolean;
+  drive_email?: string;
+  drive_display_name?: string;
+  drive_error?: string;
+  is_brand_account?: boolean;
+  token_expired?: boolean;
+  offline?: boolean;
   channel_id?: string;
   channel_title?: string;
   channel_handle?: string;
   channel_thumbnail?: string;
+  error?: string;
+}
+
+export type DriveSyncAction = "pushed" | "pulled" | "merged" | "up_to_date";
+
+export interface DriveSyncResult {
+  action: DriveSyncAction;
+  uploaded_assets: number;
+  downloaded_assets: number;
+  removed_local_assets: number;
+  removed_remote_assets: number;
+  drive_email?: string;
+  last_synced_at_ms: number;
+  last_synced_updated_at_ms: number;
+}
+
+export interface DriveSyncResponse {
+  sync: DriveSyncResult;
+  app_data: AppData;
+}
+
+export interface LocalDriveSyncState {
+  last_synced_at_ms?: number;
+  last_synced_updated_at_ms?: number;
+  drive_email?: string;
+  config_md5?: string;
+}
+
+export interface DriveSyncUiState {
+  status: "idle" | "syncing" | "synced" | "error" | "offline" | "needs_reconnect";
+  lastSyncedAtMs?: number;
+  lastMessage?: string;
   error?: string;
 }
 

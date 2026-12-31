@@ -4,6 +4,8 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  Cloud,
+  CloudOff,
   Cpu,
   Film,
   Gamepad2,
@@ -35,13 +37,14 @@ import { YoutubeUploadPage } from "./pages/YoutubeUploadPage";
 import type {
   AppData,
   AudioMasterResult,
+  DriveSyncUiState,
   EpisodeStepId,
   ExtractedFrame,
+  GoogleAccountStatus,
   MediaInfo,
   PreparedEpisode,
   ThumbnailResult,
   TranscriptSegment,
-  YoutubeAccountStatus,
   YoutubePlaylist,
   YoutubeSeoResult,
   YoutubeUploadResult,
@@ -62,9 +65,15 @@ export default function App() {
   const [transcribeBusy, setTranscribeBusy] = useState(false);
   const [audioBusy, setAudioBusy] = useState(false);
   const [youtubeUploadBusy, setYoutubeUploadBusy] = useState(false);
-  const [youtubeStatus, setYoutubeStatus] = useState<YoutubeAccountStatus | null>(null);
+  const [youtubeStatus, setYoutubeStatus] = useState<GoogleAccountStatus | null>(null);
+  const [driveSyncStatus, setDriveSyncStatus] = useState<DriveSyncUiState>({
+    status: "idle",
+  });
   const [youtubePlaylists, setYoutubePlaylists] = useState<YoutubePlaylist[]>([]);
   const [loadingPlaylists, setLoadingPlaylists] = useState(false);
+  const autoPushTimerRef = useRef<number | null>(null);
+  const driveConnectedRef = useRef(false);
+  driveConnectedRef.current = Boolean(youtubeStatus?.drive_connected);
   const [autoTranscribeToken, setAutoTranscribeToken] = useState(0);
   const [autoAudioToken, setAutoAudioToken] = useState(0);
   const tokenCounterRef = useRef(0);
@@ -139,6 +148,66 @@ export default function App() {
     }
   }, []);
 
+  const triggerDriveSync = useCallback(async (mode: "auto" | "push" | "pull" = "auto") => {
+    setDriveSyncStatus((prev) => ({
+      ...prev,
+      status: "syncing",
+      error: undefined,
+    }));
+    try {
+      const res = await api.syncGoogleDrive(mode);
+      if (res?.app_data) {
+        setAppData(res.app_data);
+        setSelectedSeriesId((prev) => {
+          if (prev && res.app_data.series.some((s) => s.id === prev)) {
+            return prev;
+          }
+          return res.app_data.series[0]?.id ?? "";
+        });
+      }
+      const actionLabel: Record<string, string> = {
+        pushed: "Enviado para o Google Drive",
+        pulled: "Atualizado do Google Drive",
+        merged: "Mesclado com o Google Drive",
+        up_to_date: "Sincronizado com o Google Drive",
+      };
+      setDriveSyncStatus({
+        status: "synced",
+        lastSyncedAtMs: res.sync.last_synced_at_ms,
+        lastMessage: actionLabel[res.sync.action] ?? "Sincronizado",
+      });
+    } catch (err) {
+      const msg = String(err);
+      const isOffline = msg.toLowerCase().includes("sem conexão");
+      setDriveSyncStatus((prev) => ({
+        ...prev,
+        status: isOffline ? "offline" : "error",
+        error: msg,
+      }));
+    }
+  }, []);
+
+  const scheduleAutoPush = useCallback(() => {
+    if (!driveConnectedRef.current) return;
+    if (autoPushTimerRef.current !== null) {
+      window.clearTimeout(autoPushTimerRef.current);
+    }
+    autoPushTimerRef.current = window.setTimeout(() => {
+      autoPushTimerRef.current = null;
+      if (driveConnectedRef.current) {
+        void triggerDriveSync("auto");
+      }
+    }, 1500);
+  }, [triggerDriveSync]);
+
+  useEffect(() => {
+    return () => {
+      if (autoPushTimerRef.current !== null) {
+        window.clearTimeout(autoPushTimerRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     api.getAppData().then((data) => {
       setAppData(data);
@@ -147,17 +216,49 @@ export default function App() {
       }
     });
     api
+      .getDriveSyncState()
+      .then((state) => {
+        if (state?.last_synced_at_ms) {
+          setDriveSyncStatus((prev) =>
+            prev.status === "idle"
+              ? { ...prev, lastSyncedAtMs: state.last_synced_at_ms }
+              : prev
+          );
+        }
+      })
+      .catch(() => {});
+    api
       .getYoutubeStatus()
       .then((status) => {
         setYoutubeStatus(status);
         if (status?.connected) {
           void refreshYoutubePlaylists();
         }
+        if (status?.drive_connected) {
+          void triggerDriveSync("auto");
+        } else if (status?.offline) {
+          setDriveSyncStatus((prev) => ({
+            ...prev,
+            status: "offline",
+            error: status.drive_error || status.error,
+          }));
+        } else if (status?.drive_needs_reconnect) {
+          setDriveSyncStatus((prev) => ({
+            ...prev,
+            status: "needs_reconnect",
+            error: status.drive_error,
+          }));
+        }
       })
       .catch(() => {
-        setYoutubeStatus({ has_client_secret: false, connected: false });
+        setYoutubeStatus({
+          has_client_secret: false,
+          connected: false,
+          drive_connected: false,
+          drive_needs_reconnect: false,
+        });
       });
-  }, [refreshYoutubePlaylists]);
+  }, [refreshYoutubePlaylists, triggerDriveSync]);
 
   const anyBusy = transcribeBusy || audioBusy || youtubeUploadBusy;
   const transcribeDone = !transcribeBusy && segments.length > 0;
@@ -443,8 +544,48 @@ export default function App() {
             </nav>
           )}
 
-          {/* Direita: Séries, Configurações e Zoom */}
+          {/* Direita: Nuvem, Séries, Configurações e Zoom */}
           <div className="flex shrink-0 items-center gap-1.5">
+            {(youtubeStatus?.has_client_secret ||
+              youtubeStatus?.connected ||
+              youtubeStatus?.drive_connected) && (
+              <button
+                type="button"
+                onClick={() => setSettingsModal({ open: true, tab: "youtube" })}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
+                  driveSyncStatus.status === "syncing"
+                    ? "border-indigo-500/50 bg-indigo-950/40 text-indigo-300"
+                    : driveSyncStatus.status === "error" ||
+                        driveSyncStatus.status === "needs_reconnect" ||
+                        youtubeStatus?.token_expired
+                      ? "border-amber-500/50 bg-amber-950/30 text-amber-300"
+                      : driveSyncStatus.status === "offline"
+                        ? "border-zinc-700 bg-zinc-800/70 text-zinc-400"
+                        : youtubeStatus?.drive_connected
+                          ? "border-emerald-700/50 bg-emerald-950/30 text-emerald-300 hover:bg-emerald-950/50"
+                          : "border-zinc-700/80 bg-zinc-800/70 text-zinc-400 hover:bg-zinc-700"
+                }`}
+                title={
+                  driveSyncStatus.status === "syncing"
+                    ? "Sincronizando dados com o Google Drive..."
+                    : driveSyncStatus.error ||
+                      driveSyncStatus.lastMessage ||
+                      (youtubeStatus?.drive_connected
+                        ? "Backup em nuvem ativo (pasta oculta do Google Drive)"
+                        : "Configurar backup no Google Drive")
+                }
+              >
+                {driveSyncStatus.status === "syncing" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : driveSyncStatus.status === "offline" ||
+                  !youtubeStatus?.drive_connected ? (
+                  <CloudOff className="h-3.5 w-3.5" />
+                ) : (
+                  <Cloud className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setSeriesModal({ open: true, mode: "list" })}
@@ -608,7 +749,10 @@ export default function App() {
             <ThumbnailPage
               settings={appData.settings}
               faceRefs={appData.face_refs ?? []}
-              onFaceRefsUpdated={(face_refs) => setAppData({ ...appData, face_refs })}
+              onFaceRefsUpdated={(face_refs) => {
+                setAppData({ ...appData, face_refs });
+                scheduleAutoPush();
+              }}
               series={appData.series}
               selectedSeriesId={selectedSeriesId}
               episodeNumber={activeSeries ? (episodeNumber ?? 0) : 0}
@@ -672,6 +816,7 @@ export default function App() {
           if (selectedSeriesId && !series.some((s) => s.id === selectedSeriesId)) {
             setSelectedSeriesId("");
           }
+          scheduleAutoPush();
         }}
         onSelectSeries={(profile) => {
           setSelectedSeriesId(profile.id);
@@ -694,8 +839,14 @@ export default function App() {
         onClose={() => setSettingsModal((s) => ({ ...s, open: false }))}
         settings={appData.settings}
         faceRefs={appData.face_refs ?? []}
-        onSaved={(settings) => setAppData({ ...appData, settings })}
-        onFaceRefsUpdated={(face_refs) => setAppData({ ...appData, face_refs })}
+        onSaved={(settings) => {
+          setAppData({ ...appData, settings });
+          scheduleAutoPush();
+        }}
+        onFaceRefsUpdated={(face_refs) => {
+          setAppData({ ...appData, face_refs });
+          scheduleAutoPush();
+        }}
         youtubeStatus={youtubeStatus}
         onYoutubeStatusChange={(status) => {
           setYoutubeStatus(status);
@@ -704,7 +855,26 @@ export default function App() {
           } else {
             setYoutubePlaylists([]);
           }
+          if (status.drive_connected) {
+            void triggerDriveSync("auto");
+          } else if (!status.has_client_secret || (!status.connected && !status.token_expired && !status.offline)) {
+            setDriveSyncStatus({ status: "idle" });
+          } else if (status.offline) {
+            setDriveSyncStatus((prev) => ({
+              ...prev,
+              status: "offline",
+              error: status.drive_error || status.error,
+            }));
+          } else if (status.drive_needs_reconnect) {
+            setDriveSyncStatus((prev) => ({
+              ...prev,
+              status: "needs_reconnect",
+              error: status.drive_error,
+            }));
+          }
         }}
+        driveSyncStatus={driveSyncStatus}
+        onSyncDrive={() => void triggerDriveSync("auto")}
       />
 
       <EpisodeContextModal
