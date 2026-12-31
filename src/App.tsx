@@ -242,10 +242,10 @@ export default function App() {
             status: "offline",
             error: status.drive_error || status.error,
           }));
-        } else if (status?.drive_needs_reconnect) {
+        } else if (status?.drive_token_expired) {
           setDriveSyncStatus((prev) => ({
             ...prev,
-            status: "needs_reconnect",
+            status: "error",
             error: status.drive_error,
           }));
         }
@@ -255,7 +255,6 @@ export default function App() {
           has_client_secret: false,
           connected: false,
           drive_connected: false,
-          drive_needs_reconnect: false,
         });
       });
   }, [refreshYoutubePlaylists, triggerDriveSync]);
@@ -556,7 +555,7 @@ export default function App() {
                   driveSyncStatus.status === "syncing"
                     ? "border-indigo-500/50 bg-indigo-950/40 text-indigo-300"
                     : driveSyncStatus.status === "error" ||
-                        driveSyncStatus.status === "needs_reconnect" ||
+                        youtubeStatus?.drive_token_expired ||
                         youtubeStatus?.token_expired
                       ? "border-amber-500/50 bg-amber-950/30 text-amber-300"
                       : driveSyncStatus.status === "offline"
@@ -865,10 +864,10 @@ export default function App() {
               status: "offline",
               error: status.drive_error || status.error,
             }));
-          } else if (status.drive_needs_reconnect) {
+          } else if (status.drive_token_expired) {
             setDriveSyncStatus((prev) => ({
               ...prev,
-              status: "needs_reconnect",
+              status: "error",
               error: status.drive_error,
             }));
           }

@@ -191,8 +191,18 @@ export function SettingsModal({
   const [showKey, setShowKey] = useState(false);
   const [autoSaveState, setAutoSaveState] = useState<"idle" | "saving" | "saved">("idle");
   const [testing, setTesting] = useState(false);
-  const [ytBusy, setYtBusy] = useState<null | "import" | "connect" | "disconnect" | "remove" | "refresh">(null);
+  const [ytBusy, setYtBusy] = useState<
+    | null
+    | "import"
+    | "connect_yt"
+    | "disconnect_yt"
+    | "connect_drive"
+    | "disconnect_drive"
+    | "remove"
+    | "refresh"
+  >(null);
   const [ytError, setYtError] = useState<string | null>(null);
+  const [driveError, setDriveError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
   const formRef = useRef<AppSettings>(form);
@@ -208,6 +218,7 @@ export function SettingsModal({
       setActiveTab(initialTab);
       setFeedback(null);
       setYtError(null);
+      setDriveError(null);
       setShowKey(false);
       dirtyRef.current = false;
       setAutoSaveState("idle");
@@ -231,6 +242,7 @@ export function SettingsModal({
     if (!file) return;
     setYtBusy("import");
     setYtError(null);
+    setDriveError(null);
     try {
       const next = await api.importYoutubeClientSecret(file);
       onYoutubeStatusChange(next);
@@ -243,17 +255,15 @@ export function SettingsModal({
   };
 
   const handleConnectYoutube = async () => {
-    setYtBusy("connect");
+    setYtBusy("connect_yt");
     setYtError(null);
     try {
       const next = await api.connectYoutube();
       onYoutubeStatusChange(next);
-      if (next.connected || next.drive_connected) {
+      if (next.connected) {
         setFeedback({
           ok: true,
-          msg: next.drive_connected
-            ? `Conta Google conectada (${next.channel_title || "YouTube"} + Drive).`
-            : `Conectado ao canal ${next.channel_title || "YouTube"}.`,
+          msg: `Canal conectado: ${next.channel_title || "YouTube"}.`,
         });
       } else if (next.error) {
         setYtError(next.error);
@@ -265,9 +275,31 @@ export function SettingsModal({
     }
   };
 
+  const handleConnectDrive = async () => {
+    setYtBusy("connect_drive");
+    setDriveError(null);
+    try {
+      const next = await api.connectGoogleDrive();
+      onYoutubeStatusChange(next);
+      if (next.drive_connected) {
+        setFeedback({
+          ok: true,
+          msg: `Google Drive conectado${next.drive_email ? ` (${next.drive_email})` : ""}.`,
+        });
+      } else if (next.drive_error) {
+        setDriveError(next.drive_error);
+      }
+    } catch (err) {
+      setDriveError(String(err));
+    } finally {
+      setYtBusy(null);
+    }
+  };
+
   const handleRefreshYoutube = async () => {
     setYtBusy("refresh");
     setYtError(null);
+    setDriveError(null);
     try {
       const next = await api.getYoutubeStatus();
       onYoutubeStatusChange(next);
@@ -279,14 +311,28 @@ export function SettingsModal({
   };
 
   const handleDisconnectYoutube = async () => {
-    setYtBusy("disconnect");
+    setYtBusy("disconnect_yt");
     setYtError(null);
     try {
       const next = await api.disconnectYoutube();
       onYoutubeStatusChange(next);
-      setFeedback({ ok: true, msg: "Conta do YouTube desconectada." });
+      setFeedback({ ok: true, msg: "Canal do YouTube desconectado." });
     } catch (err) {
       setYtError(String(err));
+    } finally {
+      setYtBusy(null);
+    }
+  };
+
+  const handleDisconnectDrive = async () => {
+    setYtBusy("disconnect_drive");
+    setDriveError(null);
+    try {
+      const next = await api.disconnectGoogleDrive();
+      onYoutubeStatusChange(next);
+      setFeedback({ ok: true, msg: "Google Drive desconectado." });
+    } catch (err) {
+      setDriveError(String(err));
     } finally {
       setYtBusy(null);
     }
@@ -295,10 +341,11 @@ export function SettingsModal({
   const handleRemoveClientSecret = async () => {
     setYtBusy("remove");
     setYtError(null);
+    setDriveError(null);
     try {
       const next = await api.removeYoutubeClientSecret();
       onYoutubeStatusChange(next);
-      setFeedback({ ok: true, msg: "Credenciais do YouTube removidas." });
+      setFeedback({ ok: true, msg: "Credenciais do Google Cloud removidas." });
     } catch (err) {
       setYtError(String(err));
     } finally {
@@ -721,88 +768,66 @@ export function SettingsModal({
           </section>
         )}
 
-        {/* Aba Conta Google (YouTube + Google Drive appDataFolder) */}
+        {/* Aba Conta Google (YouTube + Google Drive separados para suportar Canal de Marca) */}
         {activeTab === "youtube" && (
           <div className="space-y-4">
-            <section className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
+            {/* 1. Credenciais Google Cloud (compartilhadas) */}
+            <section className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex min-w-0 items-center gap-3">
-                  {youtubeStatus?.connected && youtubeStatus.channel_thumbnail ? (
-                    <img
-                      src={youtubeStatus.channel_thumbnail}
-                      alt={youtubeStatus.channel_title || "Canal YouTube"}
-                      className="h-11 w-11 shrink-0 rounded-full border border-zinc-700 object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-zinc-800 bg-zinc-900">
-                      <Youtube className="h-5 w-5 text-rose-400" />
-                    </div>
-                  )}
-
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate text-sm font-semibold text-white">
-                        {youtubeStatus?.connected
-                          ? youtubeStatus.channel_title || "Conta Google conectada"
-                          : youtubeStatus?.token_expired
-                            ? "Sessão Google expirada"
-                            : youtubeStatus?.offline
-                              ? "Modo offline · Conta salva"
-                              : youtubeStatus?.has_client_secret
-                                ? "Credenciais importadas · Desconectado"
-                                : "Conta Google não configurada"}
-                      </span>
-                      {youtubeStatus?.connected && (
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-700/70 bg-emerald-950/60 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                          <Youtube className="h-2.5 w-2.5" />
-                          YouTube OK
-                        </span>
-                      )}
-                      {youtubeStatus?.drive_connected && (
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-sky-700/70 bg-sky-950/60 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
-                          <Cloud className="h-2.5 w-2.5" />
-                          Drive OK
-                        </span>
-                      )}
-                    </div>
-                    <p className="truncate text-xs text-zinc-400">
-                      {youtubeStatus?.connected || youtubeStatus?.drive_connected
-                        ? [
-                            youtubeStatus.channel_handle || youtubeStatus.channel_id,
-                            youtubeStatus.drive_email,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")
-                        : youtubeStatus?.has_client_secret
-                          ? "Clique em Conectar Conta Google para autorizar YouTube e backup no Drive."
-                          : "Importe o arquivo client_secret.json baixado do Google Cloud Console."}
-                    </p>
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-white">
+                    Credenciais Google Cloud (<code>client_secret.json</code>)
                   </div>
+                  <p className="text-xs text-zinc-400">
+                    {youtubeStatus?.has_client_secret
+                      ? "Arquivo importado e compartilhado entre YouTube e Google Drive."
+                      : "Importe o client_secret.json baixado do Google Cloud Console para habilitar YouTube e Drive."}
+                  </p>
                 </div>
 
-                {youtubeStatus?.has_client_secret && (
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => void handleRefreshYoutube()}
+                    onClick={() => void handleImportClientSecret()}
                     disabled={ytBusy !== null}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
-                    title="Atualizar status"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
                   >
-                    <RefreshCw className={`h-3.5 w-3.5 ${ytBusy === "refresh" ? "animate-spin" : ""}`} />
-                    Atualizar
+                    {ytBusy === "import" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="h-3.5 w-3.5 text-indigo-400" />
+                    )}
+                    {youtubeStatus?.has_client_secret
+                      ? "Trocar JSON"
+                      : "Importar client_secret.json"}
                   </button>
-                )}
-              </div>
 
-              {youtubeStatus?.token_expired && (
-                <div className="flex items-start gap-2 rounded-lg border border-amber-600/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-                  <span>
-                    {youtubeStatus.error ||
-                      "Sua sessão expirou (no modo 'Testando' do Google Cloud, o login expira a cada 7 dias). Clique em Conectar Conta Google para renovar."}
-                  </span>
+                  {youtubeStatus?.has_client_secret && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleRefreshYoutube()}
+                        disabled={ytBusy !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
+                        title="Atualizar status"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${ytBusy === "refresh" ? "animate-spin" : ""}`} />
+                        Atualizar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveClientSecret()}
+                        disabled={ytBusy !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-zinc-400 hover:bg-rose-950/60 hover:text-rose-300 disabled:opacity-50"
+                        title="Remover credenciais e desconectar YouTube e Drive"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Remover
+                      </button>
+                    </>
+                  )}
                 </div>
-              )}
+              </div>
 
               {youtubeStatus?.offline && (
                 <div className="flex items-start gap-2 rounded-lg border border-zinc-700 bg-zinc-900/80 px-3 py-2 text-xs text-zinc-300">
@@ -814,23 +839,114 @@ export function SettingsModal({
                 </div>
               )}
 
-              {youtubeStatus?.drive_needs_reconnect && !youtubeStatus?.token_expired && (
+              <p className="text-[11px] text-zinc-500">
+                <code>youtube_client_secret.json</code>, <code>youtube_token.json</code>,{" "}
+                <code>drive_token.json</code> e <code>sync_state.json</code> ficam apenas localmente
+                em <code>%APPDATA%\CreatorConsole\</code> (nunca vão para a nuvem).
+              </p>
+            </section>
+
+            {/* 2. YouTube (Upload e Playlists — compatível com Canal de Marca) */}
+            <section className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  {youtubeStatus?.connected && youtubeStatus.channel_thumbnail ? (
+                    <img
+                      src={youtubeStatus.channel_thumbnail}
+                      alt={youtubeStatus.channel_title || "Canal YouTube"}
+                      className="h-10 w-10 shrink-0 rounded-full border border-zinc-700 object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-zinc-800 bg-zinc-900">
+                      <Youtube className="h-5 w-5 text-rose-400" />
+                    </div>
+                  )}
+
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-semibold text-white">
+                        {youtubeStatus?.connected
+                          ? youtubeStatus.channel_title || "Canal conectado"
+                          : youtubeStatus?.token_expired
+                            ? "YouTube — sessão expirada"
+                            : "YouTube (Upload e Playlists)"}
+                      </span>
+                      {youtubeStatus?.connected && (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-700/70 bg-emerald-950/60 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                          <Youtube className="h-2.5 w-2.5" />
+                          YouTube OK
+                        </span>
+                      )}
+                    </div>
+                    <p className="truncate text-xs text-zinc-400">
+                      {youtubeStatus?.connected
+                        ? youtubeStatus.channel_handle || youtubeStatus.channel_id
+                        : youtubeStatus?.has_client_secret
+                          ? "Conecte seu canal pessoal ou Canal de Marca (Brand Account)."
+                          : "Importe o client_secret.json acima primeiro."}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  {youtubeStatus?.has_client_secret && !youtubeStatus.connected && (
+                    <button
+                      type="button"
+                      onClick={() => void handleConnectYoutube()}
+                      disabled={ytBusy !== null}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                    >
+                      {ytBusy === "connect_yt" ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Youtube className="h-3.5 w-3.5" />
+                      )}
+                      {ytBusy === "connect_yt" ? "Aguardando navegador..." : "Conectar YouTube"}
+                    </button>
+                  )}
+
+                  {youtubeStatus?.connected && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleConnectYoutube()}
+                        disabled={ytBusy !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                      >
+                        {ytBusy === "connect_yt" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Youtube className="h-3.5 w-3.5" />
+                        )}
+                        {ytBusy === "connect_yt" ? "Aguardando..." : "Trocar canal"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDisconnectYoutube()}
+                        disabled={ytBusy !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
+                      >
+                        {ytBusy === "disconnect_yt" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <LogOut className="h-3.5 w-3.5" />
+                        )}
+                        Desconectar
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {youtubeStatus?.token_expired && (
                 <div className="flex items-start gap-2 rounded-lg border border-amber-600/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
                   <span>
-                    {youtubeStatus.drive_error ||
-                      "Reconecte sua Conta Google para habilitar o backup automático na pasta oculta do Google Drive."}
+                    {youtubeStatus.error ||
+                      "Sua sessão do YouTube expirou (no modo 'Testando', expira a cada 7 dias). Clique em Conectar YouTube para renovar."}
                   </span>
                 </div>
               )}
-
-              {youtubeStatus?.drive_error &&
-                !youtubeStatus?.drive_needs_reconnect &&
-                !youtubeStatus?.offline && (
-                  <div className="rounded-lg border border-amber-700/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
-                    {youtubeStatus.drive_error}
-                  </div>
-                )}
 
               {(ytError || (youtubeStatus?.error && !youtubeStatus?.token_expired && !youtubeStatus?.offline)) && (
                 <div className="rounded-lg border border-rose-800 bg-rose-950/50 px-3 py-2 text-xs text-rose-300">
@@ -838,132 +954,134 @@ export function SettingsModal({
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center gap-2 border-t border-zinc-800/80 pt-3">
-                <button
-                  type="button"
-                  onClick={() => void handleImportClientSecret()}
-                  disabled={ytBusy !== null}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
-                >
-                  {ytBusy === "import" ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Upload className="h-3.5 w-3.5 text-indigo-400" />
-                  )}
-                  {youtubeStatus?.has_client_secret
-                    ? "Trocar client_secret.json"
-                    : "Importar client_secret.json"}
-                </button>
-
-                {youtubeStatus?.has_client_secret && !youtubeStatus.connected && (
-                  <button
-                    type="button"
-                    onClick={() => void handleConnectYoutube()}
-                    disabled={ytBusy !== null}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
-                  >
-                    {ytBusy === "connect" ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Youtube className="h-3.5 w-3.5" />
-                    )}
-                    {ytBusy === "connect"
-                      ? "Aguardando login no navegador..."
-                      : "Conectar Conta Google"}
-                  </button>
-                )}
-
-                {youtubeStatus?.connected && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => void handleConnectYoutube()}
-                      disabled={ytBusy !== null}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
-                    >
-                      {ytBusy === "connect" ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Youtube className="h-3.5 w-3.5" />
-                      )}
-                      {ytBusy === "connect"
-                        ? "Aguardando escolha no navegador..."
-                        : youtubeStatus.drive_needs_reconnect
-                          ? "Reconectar (ativar Drive)"
-                          : "Trocar conta / canal"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDisconnectYoutube()}
-                      disabled={ytBusy !== null}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
-                    >
-                      {ytBusy === "disconnect" ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <LogOut className="h-3.5 w-3.5" />
-                      )}
-                      Desconectar
-                    </button>
-                  </>
-                )}
-
-                {youtubeStatus?.has_client_secret && (
-                  <button
-                    type="button"
-                    onClick={() => void handleRemoveClientSecret()}
-                    disabled={ytBusy !== null}
-                    className="ml-auto inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs text-zinc-400 hover:bg-rose-950/60 hover:text-rose-300 disabled:opacity-50"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Remover credenciais
-                  </button>
-                )}
-              </div>
-
-              <p className="text-[11px] text-amber-300/90">
-                Dica: se sua conta Google tiver mais de um canal (Conta de Marca), selecione sua
-                conta Google e, na tela seguinte do Google, escolha o canal desejado. O Drive
-                oculto usa a identidade da sessão autenticada.
-              </p>
-
               <p className="text-[11px] text-zinc-500">
-                Os arquivos <code>youtube_client_secret.json</code>,{" "}
-                <code>youtube_token.json</code> e <code>sync_state.json</code> ficam apenas
-                localmente em <code>%APPDATA%\CreatorConsole\</code> (nunca vão para a nuvem).
+                Canal de Marca (Brand Account) funciona normalmente aqui porque este login pede apenas
+                permissões do YouTube.
               </p>
             </section>
 
-            {/* Card Sincronização na Nuvem (Google Drive appDataFolder) */}
+            {/* 3. Google Drive (Nuvem — Pasta Oculta drive.appdata) */}
             <section className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2 text-sm font-semibold text-sky-400">
-                  <Cloud className="h-4 w-4" />
-                  <span>Sincronização na Nuvem (Pasta oculta do Google Drive)</span>
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-zinc-800 bg-zinc-900">
+                    <Cloud className="h-5 w-5 text-sky-400" />
+                  </div>
+
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-semibold text-white">
+                        {youtubeStatus?.drive_connected
+                          ? youtubeStatus.drive_email || "Google Drive conectado"
+                          : youtubeStatus?.drive_token_expired
+                            ? "Google Drive — sessão expirada"
+                            : "Google Drive (Backup na Nuvem)"}
+                      </span>
+                      {youtubeStatus?.drive_connected && (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-sky-700/70 bg-sky-950/60 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
+                          <Cloud className="h-2.5 w-2.5" />
+                          Drive OK
+                        </span>
+                      )}
+                    </div>
+                    <p className="truncate text-xs text-zinc-400">
+                      {youtubeStatus?.drive_connected
+                        ? "Pasta oculta do app (drive.appdata)"
+                        : youtubeStatus?.has_client_secret
+                          ? "Conecte sua conta Google pessoal para sincronizar séries e configurações."
+                          : "Importe o client_secret.json acima primeiro."}
+                    </p>
+                  </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={onSyncDrive}
-                  disabled={!youtubeStatus?.drive_connected || driveSyncStatus.status === "syncing"}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-700/70 bg-sky-600/20 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-600/30 disabled:opacity-50"
-                >
-                  {driveSyncStatus.status === "syncing" ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <RefreshCw className="h-3.5 w-3.5" />
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  {youtubeStatus?.has_client_secret && !youtubeStatus.drive_connected && (
+                    <button
+                      type="button"
+                      onClick={() => void handleConnectDrive()}
+                      disabled={ytBusy !== null}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                    >
+                      {ytBusy === "connect_drive" ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Cloud className="h-3.5 w-3.5" />
+                      )}
+                      {ytBusy === "connect_drive"
+                        ? "Aguardando navegador..."
+                        : "Conectar Google Drive"}
+                    </button>
                   )}
-                  {driveSyncStatus.status === "syncing"
-                    ? "Sincronizando..."
-                    : "Sincronizar agora"}
-                </button>
+
+                  {youtubeStatus?.drive_connected && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={onSyncDrive}
+                        disabled={driveSyncStatus.status === "syncing" || ytBusy !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-700/70 bg-sky-600/20 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-600/30 disabled:opacity-50"
+                      >
+                        {driveSyncStatus.status === "syncing" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        )}
+                        {driveSyncStatus.status === "syncing"
+                          ? "Sincronizando..."
+                          : "Sincronizar agora"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleConnectDrive()}
+                        disabled={ytBusy !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
+                      >
+                        {ytBusy === "connect_drive" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          "Trocar conta"
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDisconnectDrive()}
+                        disabled={ytBusy !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
+                      >
+                        {ytBusy === "disconnect_drive" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <LogOut className="h-3.5 w-3.5" />
+                        )}
+                        Desconectar
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
 
+              {youtubeStatus?.drive_token_expired && (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-600/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  <span>
+                    {youtubeStatus.drive_error ||
+                      "Sua sessão do Google Drive expirou (no modo 'Testando', expira a cada 7 dias). Clique em Conectar Google Drive para renovar."}
+                  </span>
+                </div>
+              )}
+
+              {(driveError || (youtubeStatus?.drive_error && !youtubeStatus?.drive_token_expired && !youtubeStatus?.offline)) && (
+                <div className="rounded-lg border border-amber-700/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
+                  {driveError || youtubeStatus?.drive_error}
+                </div>
+              )}
+
               <p className="text-xs leading-relaxed text-zinc-400">
-                Salva automaticamente na área oculta do app no Drive (<code>drive.appdata</code>):{" "}
+                Conectado separadamente usando sua conta Google pessoal (para funcionar junto com
+                Canal de Marca no YouTube sem o erro de serviço indisponível). Sincroniza:{" "}
                 <strong className="text-zinc-200">
-                  séries, capas, fotos do rosto/expressões, prompts personalizados, configurações e
-                  chave da API do Gemini (<code>gemini_api_key</code>)
+                  séries, capas, fotos do rosto/expressões, prompts personalizados, configurações e{" "}
+                  <code>gemini_api_key</code>
                 </strong>
                 . Os vídeos <code>.mkv</code> permanecem apenas no seu computador.
               </p>
@@ -986,6 +1104,7 @@ export function SettingsModal({
               )}
             </section>
 
+            {/* 4. Guia de configuração no Google Cloud */}
             <section className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/40 p-4 text-xs text-zinc-300">
               <div className="font-semibold text-white">
                 Como configurar o <code>client_secret.json</code> (gratuito no Google Cloud)
@@ -1007,15 +1126,16 @@ export function SettingsModal({
                   escolha <strong>App para computador (Desktop app)</strong>.
                 </li>
                 <li>
-                  Baixe o arquivo JSON, clique em <strong>Importar client_secret.json</strong>{" "}
-                  acima e depois em <strong>Conectar Conta Google</strong>.
+                  Baixe o JSON, importe acima e conecte separadamente o{" "}
+                  <strong>YouTube</strong> (escolhendo seu Canal de Marca se houver) e o{" "}
+                  <strong>Google Drive</strong> (escolhendo sua conta Google pessoal) usando o mesmo{" "}
+                  <code>client_secret.json</code>.
                 </li>
               </ol>
               <p className="border-t border-zinc-800/80 pt-2 text-[11px] text-zinc-500">
                 Observações: projetos em modo <strong>Testando</strong> expiram o login a cada 7
                 dias (basta reconectar). Projetos pessoais não auditados enviam vídeos como{" "}
-                <strong>Privado</strong>. Em <strong>Contas de Marca</strong>, verifique se a conta
-                selecionada possui Drive próprio para o backup na nuvem.
+                <strong>Privado</strong>.
               </p>
             </section>
           </div>

@@ -141,11 +141,10 @@ export interface GoogleAccountStatus {
   has_client_secret: boolean;
   connected: boolean;
   drive_connected: boolean;
-  drive_needs_reconnect?: boolean;
+  drive_token_expired?: boolean;
   drive_email?: string;
   drive_display_name?: string;
   drive_error?: string;
-  is_brand_account?: boolean;
   token_expired?: boolean;
   offline?: boolean;
   channel_id?: string;
@@ -181,7 +180,7 @@ export interface LocalDriveSyncState {
 }
 
 export interface DriveSyncUiState {
-  status: "idle" | "syncing" | "synced" | "error" | "offline" | "needs_reconnect";
+  status: "idle" | "syncing" | "synced" | "error" | "offline";
   lastSyncedAtMs?: number;
   lastMessage?: string;
   error?: string;

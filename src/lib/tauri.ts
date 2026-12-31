@@ -178,6 +178,8 @@ export const api = {
     invoke<GoogleAccountStatus>("remove_youtube_client_secret_cmd"),
   connectYoutube: () => invoke<GoogleAccountStatus>("connect_youtube_cmd"),
   disconnectYoutube: () => invoke<GoogleAccountStatus>("disconnect_youtube_cmd"),
+  connectGoogleDrive: () => invoke<GoogleAccountStatus>("connect_google_drive_cmd"),
+  disconnectGoogleDrive: () => invoke<GoogleAccountStatus>("disconnect_google_drive_cmd"),
   syncGoogleDrive: (mode: "auto" | "push" | "pull" = "auto") =>
     invoke<DriveSyncResponse>("sync_google_drive_cmd", { mode }),
   getDriveSyncState: () =>
