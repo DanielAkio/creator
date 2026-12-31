@@ -15,14 +15,17 @@ use config::{
     SeriesProfile,
 };
 use media::{
-    delete_thumbnail_file, episode_thumbnail_dir, extract_video_frame, import_reference_image,
-    no_window_command, prepare_audio_preview_clip, probe_media, scan_episode_files,
-    EpisodeFilesScan, MediaInfo,
+    delete_thumbnail_file, episode_creator_dir, episode_thumbnail_dir, extract_video_frame,
+    import_reference_image, prepare_audio_preview_clip, probe_media, scan_episode_files,
+    system32_command, EpisodeFilesScan, MediaInfo,
 };
 use serde_json::Value;
-use std::fs;
-use std::path::Path;
-use tauri::{AppHandle, State};
+use std::fs::{self, File};
+use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::path::{Component, Path, PathBuf};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 use worker::{
     cancel_active_worker, cancel_youtube_upload, run_drive_connect, run_drive_disconnect,
     run_drive_sync, run_gemini_seo, run_gemini_thumbnail, run_generate_series_info,
@@ -102,6 +105,337 @@ fn detect_image_ext_from_bytes(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
+const MAX_COVER_DOWNLOAD_BYTES: u64 = 15 * 1024 * 1024;
+const MAX_TEXT_FILE_BYTES: u64 = 20 * 1024 * 1024;
+const ALLOWED_OPEN_URL_HOSTS: [&str; 4] = [
+    "youtu.be",
+    "youtube.com",
+    "www.youtube.com",
+    "studio.youtube.com",
+];
+const BLOCKED_OPEN_EXTENSIONS: [&str; 23] = [
+    "exe", "bat", "cmd", "com", "msi", "msp", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse",
+    "wsf", "wsh", "scr", "pif", "hta", "lnk", "reg", "cpl", "dll", "jar",
+];
+const ALLOWED_IMAGE_EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
+const ALLOWED_TEXT_EXTENSIONS: [&str; 2] = ["txt", "json"];
+
+#[derive(Debug, PartialEq, Eq)]
+enum OpenTarget {
+    Url(String),
+    Path(String),
+}
+
+fn validate_open_target(raw: &str) -> Result<OpenTarget, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.contains('\r') || trimmed.contains('\n')
+    {
+        return Err("Caminho ou URL inválido.".to_string());
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(after_scheme) = lower.strip_prefix("https://") {
+        let authority_end = after_scheme
+            .find(['/', '?', '#'])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..authority_end];
+        if authority.is_empty() || authority.contains('@') || authority.chars().any(char::is_whitespace)
+        {
+            return Err("URL inválida.".to_string());
+        }
+        let host = if authority.starts_with('[') {
+            return Err("URL com IP literal não é permitida.".to_string());
+        } else {
+            authority.split(':').next().unwrap_or("")
+        };
+        if !ALLOWED_OPEN_URL_HOSTS.contains(&host) {
+            return Err(format!("Domínio de URL não permitido: {host}"));
+        }
+        return Ok(OpenTarget::Url(trimmed.to_string()));
+    }
+
+    if lower.contains("://")
+        || lower.starts_with("http:")
+        || lower.starts_with("file:")
+        || lower.starts_with("javascript:")
+        || lower.starts_with("data:")
+        || lower.starts_with("ms-")
+        || lower.starts_with("vbscript:")
+    {
+        return Err("Esquema de URL não permitido.".to_string());
+    }
+
+    let path = Path::new(trimmed);
+    if !path.exists() {
+        return Err(format!("Caminho não encontrado: {trimmed}"));
+    }
+    if path.is_file() {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if BLOCKED_OPEN_EXTENSIONS.contains(&ext.as_str()) {
+            return Err(format!(
+                "Não é permitido abrir arquivos executáveis ou scripts (.{ext})."
+            ));
+        }
+    }
+    Ok(OpenTarget::Path(trimmed.to_string()))
+}
+
+fn has_parent_dir_component(path: &Path) -> bool {
+    path.components().any(|c| matches!(c, Component::ParentDir))
+}
+
+fn normalize_path_for_prefix_cmp(path: &Path) -> String {
+    let raw = if let Ok(canon) = path.canonicalize() {
+        canon.to_string_lossy().to_string()
+    } else if let Some(parent) = path.parent() {
+        let mut ancestor = parent;
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        if let Some(name) = path.file_name() {
+            tail.push(name.to_os_string());
+        }
+        while !ancestor.exists() {
+            if let Some(name) = ancestor.file_name() {
+                tail.push(name.to_os_string());
+            }
+            match ancestor.parent() {
+                Some(p) if p != ancestor => ancestor = p,
+                _ => break,
+            }
+        }
+        let mut base = ancestor
+            .canonicalize()
+            .unwrap_or_else(|_| ancestor.to_path_buf());
+        for seg in tail.into_iter().rev() {
+            base.push(seg);
+        }
+        base.to_string_lossy().to_string()
+    } else {
+        path.to_string_lossy().to_string()
+    };
+
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let normalized = stripped.replace('/', r"\").trim_end_matches('\\').to_string();
+    #[cfg(target_os = "windows")]
+    {
+        normalized.to_ascii_lowercase()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        normalized
+    }
+}
+
+fn is_inside_dir(path: &Path, dir: &Path) -> bool {
+    let p_norm = normalize_path_for_prefix_cmp(path);
+    let d_norm = normalize_path_for_prefix_cmp(dir);
+    if d_norm.is_empty() {
+        return false;
+    }
+    if p_norm == d_norm {
+        return true;
+    }
+    let sep = r"\";
+    let prefix = format!("{d_norm}{sep}");
+    p_norm.starts_with(&prefix)
+}
+
+fn validate_safe_text_file_path(path: &str, blocked_dir: &Path) -> Result<PathBuf, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Caminho de arquivo inválido.".to_string());
+    }
+    let p = Path::new(trimmed);
+    if has_parent_dir_component(p) {
+        return Err("Caminho de arquivo não pode conter '..'.".to_string());
+    }
+    if is_inside_dir(p, blocked_dir) {
+        return Err("Acesso direto à pasta de configurações/tokens não é permitido.".to_string());
+    }
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !ALLOWED_TEXT_EXTENSIONS.contains(&ext.as_str()) {
+        return Err("Apenas arquivos .txt ou .json são permitidos.".to_string());
+    }
+    Ok(p.to_path_buf())
+}
+
+fn validate_safe_image_copy(
+    source: &str,
+    destination: &str,
+    blocked_dir: &Path,
+) -> Result<(PathBuf, PathBuf), String> {
+    let src_trimmed = source.trim();
+    let dst_trimmed = destination.trim();
+    if src_trimmed.is_empty()
+        || dst_trimmed.is_empty()
+        || src_trimmed.contains('\0')
+        || dst_trimmed.contains('\0')
+    {
+        return Err("Caminho de imagem inválido.".to_string());
+    }
+    let src = Path::new(src_trimmed);
+    let dst = Path::new(dst_trimmed);
+    if has_parent_dir_component(src) || has_parent_dir_component(dst) {
+        return Err("Caminho de imagem não pode conter '..'.".to_string());
+    }
+    if is_inside_dir(src, blocked_dir) || is_inside_dir(dst, blocked_dir) {
+        return Err("Não é permitido copiar imagens diretamente da/para a pasta de configurações.".to_string());
+    }
+    let src_ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let dst_ext = dst
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !ALLOWED_IMAGE_EXTENSIONS.contains(&src_ext.as_str())
+        || !ALLOWED_IMAGE_EXTENSIONS.contains(&dst_ext.as_str())
+    {
+        return Err("Apenas imagens .jpg, .jpeg, .png ou .webp são permitidas.".to_string());
+    }
+    if !src.is_file() {
+        return Err(format!("Imagem de origem não encontrada: {src_trimmed}"));
+    }
+    Ok((src.to_path_buf(), dst.to_path_buf()))
+}
+
+fn safe_remove_inside_dir(target: &str, allowed_dir: &Path) -> Result<(), String> {
+    let dir_canon = allowed_dir
+        .canonicalize()
+        .map_err(|_| "Pasta permitida não encontrada.".to_string())?;
+    let target_canon = Path::new(target)
+        .canonicalize()
+        .map_err(|e| format!("Arquivo não encontrado: {e}"))?;
+    if !target_canon.is_file() || target_canon.parent() != Some(dir_canon.as_path()) {
+        return Err("Só é permitido remover arquivos dentro da pasta autorizada.".to_string());
+    }
+    fs::remove_file(&target_canon).map_err(|e| format!("Erro ao remover arquivo: {e}"))
+}
+
+fn allow_episode_creator_asset_scope(app: &AppHandle, media_path: &str) {
+    if let Ok(creator_dir) = episode_creator_dir(media_path) {
+        let _ = app
+            .asset_protocol_scope()
+            .allow_directory(&creator_dir, true);
+    }
+}
+
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_ipv4(v4),
+        IpAddr::V6(v6) => is_public_ipv6(v6),
+    }
+}
+
+fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    let is_cgnat = octets[0] == 100 && (64..=127).contains(&octets[1]);
+    let is_reserved = octets[0] >= 240;
+    !(ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || is_cgnat
+        || is_reserved)
+}
+
+fn is_public_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_ipv4(v4);
+    }
+    let segs = ip.segments();
+    let is_unique_local = (segs[0] & 0xfe00) == 0xfc00;
+    let is_unicast_link_local = (segs[0] & 0xffc0) == 0xfe80;
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || is_unique_local
+        || is_unicast_link_local)
+}
+
+fn validate_public_https_url(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.contains('\0') || trimmed.contains('\r') || trimmed.contains('\n') {
+        return Err("URL inválida.".to_string());
+    }
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return Err("Apenas URLs HTTPS são permitidas para baixar capas.".to_string());
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() || authority.contains('@') || authority.chars().any(char::is_whitespace)
+    {
+        return Err("URL HTTPS inválida.".to_string());
+    }
+
+    let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
+        let close_idx = after_open
+            .find(']')
+            .ok_or_else(|| "Host IPv6 inválido na URL.".to_string())?;
+        let ipv6_host = &after_open[..close_idx];
+        let remainder = &after_open[close_idx + 1..];
+        let port = if remainder.is_empty() {
+            443
+        } else if let Some(p_str) = remainder.strip_prefix(':') {
+            p_str
+                .parse::<u16>()
+                .map_err(|_| "Porta inválida na URL.".to_string())?
+        } else {
+            return Err("Autoridade inválida na URL.".to_string());
+        };
+        (ipv6_host, port)
+    } else if let Some((h, p_str)) = authority.rsplit_once(':') {
+        let port = p_str
+            .parse::<u16>()
+            .map_err(|_| "Porta inválida na URL.".to_string())?;
+        (h, port)
+    } else {
+        (authority, 443)
+    };
+
+    let host_lower = host.to_ascii_lowercase();
+    if host_lower.is_empty()
+        || host_lower == "localhost"
+        || host_lower.ends_with(".local")
+        || host_lower.ends_with(".internal")
+    {
+        return Err("Host local ou interno não é permitido.".to_string());
+    }
+
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if !is_public_ip(ip) {
+            return Err("Endereços IP privados ou locais não são permitidos.".to_string());
+        }
+        return Ok(());
+    }
+
+    let addrs: Vec<_> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("Não foi possível resolver o host '{host}': {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("Host '{host}' não resolveu para nenhum endereço IP."));
+    }
+    for addr in addrs {
+        if !is_public_ip(addr.ip()) {
+            return Err("A URL aponta para um endereço IP privado ou local não permitido.".to_string());
+        }
+    }
+    Ok(())
+}
+
 fn save_series_cover_from_source(source_path: &str) -> Result<String, String> {
     let trimmed = source_path.trim();
     if trimmed.is_empty() {
@@ -110,17 +444,33 @@ fn save_series_cover_from_source(source_path: &str) -> Result<String, String> {
 
     let covers_dir = series_covers_dir()?;
 
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") {
+        return Err("Apenas URLs HTTPS são permitidas para baixar capas.".to_string());
+    }
+
+    if lower.starts_with("https://") {
+        validate_public_https_url(trimmed)?;
         let tmp_path = covers_dir.join(format!("tmp_{}.bin", uuid::Uuid::new_v4()));
-        let out = no_window_command("curl.exe")
+        let max_size_arg = MAX_COVER_DOWNLOAD_BYTES.to_string();
+        let out = system32_command("curl.exe")
             .args([
                 "-fsSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--max-redirs",
+                "3",
+                "--max-filesize",
+                &max_size_arg,
                 "--max-time",
                 "25",
                 "-A",
                 "Mozilla/5.0",
                 "-o",
                 tmp_path.to_str().ok_or("Caminho temporário inválido")?,
+                "--",
                 trimmed,
             ])
             .output()
@@ -132,7 +482,20 @@ fn save_series_cover_from_source(source_path: &str) -> Result<String, String> {
             return Err(format!("Falha ao baixar imagem da URL: {}", err.trim()));
         }
 
-        let head = fs::read(&tmp_path).map_err(|e| format!("Erro ao ler imagem baixada: {e}"))?;
+        let file_len = fs::metadata(&tmp_path)
+            .map(|m| m.len())
+            .unwrap_or(u64::MAX);
+        if file_len > MAX_COVER_DOWNLOAD_BYTES {
+            let _ = fs::remove_file(&tmp_path);
+            return Err("A imagem baixada excede o limite máximo de 15 MB.".to_string());
+        }
+
+        let mut head = Vec::with_capacity(16);
+        let read_res = File::open(&tmp_path).and_then(|f| f.take(16).read_to_end(&mut head));
+        if let Err(e) = read_res {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Erro ao ler imagem baixada: {e}"));
+        }
         let Some(ext) = detect_image_ext_from_bytes(&head) else {
             let _ = fs::remove_file(&tmp_path);
             return Err("A URL informada não retornou uma imagem válida (PNG, JPG, WEBP ou GIF).".to_string());
@@ -191,8 +554,14 @@ fn add_face_ref_cmd(source_path: String) -> Result<AppData, String> {
 #[tauri::command]
 fn remove_face_ref_cmd(path: String) -> Result<AppData, String> {
     let mut data = load_app_data()?;
+    let refs_dir = face_refs_dir()?;
+    let in_list = data.face_refs.iter().any(|p| p == &path);
+    if !in_list {
+        safe_remove_inside_dir(&path, &refs_dir)?;
+    } else if Path::new(&path).exists() {
+        safe_remove_inside_dir(&path, &refs_dir)?;
+    }
     data.face_refs.retain(|p| p != &path);
-    let _ = fs::remove_file(&path);
     save_app_data(&mut data)?;
     Ok(data)
 }
@@ -246,14 +615,22 @@ fn remove_face_expression_cmd(id: String) -> Result<AppData, String> {
     let mut data = load_app_data()?;
     if let Some(pos) = data.face_expressions.iter().position(|e| e.id == id) {
         let removed = data.face_expressions.remove(pos);
-        let _ = fs::remove_file(&removed.path);
+        if Path::new(&removed.path).exists() {
+            let refs_dir = face_refs_dir()?;
+            safe_remove_inside_dir(&removed.path, &refs_dir)?;
+        }
     }
     save_app_data(&mut data)?;
     Ok(data)
 }
 
 #[tauri::command]
-async fn extract_video_frame_cmd(media_path: String, timestamp_sec: f64) -> Result<String, String> {
+async fn extract_video_frame_cmd(
+    app: AppHandle,
+    media_path: String,
+    timestamp_sec: f64,
+) -> Result<String, String> {
+    allow_episode_creator_asset_scope(&app, &media_path);
     tauri::async_runtime::spawn_blocking(move || {
         let frame = extract_video_frame(&media_path, timestamp_sec)?;
         Ok(frame.to_string_lossy().to_string())
@@ -264,9 +641,11 @@ async fn extract_video_frame_cmd(media_path: String, timestamp_sec: f64) -> Resu
 
 #[tauri::command]
 fn import_thumbnail_reference_cmd(
+    app: AppHandle,
     media_path: String,
     source_path: String,
 ) -> Result<String, String> {
+    allow_episode_creator_asset_scope(&app, &media_path);
     let dest = import_reference_image(&media_path, &source_path)?;
     Ok(dest.to_string_lossy().to_string())
 }
@@ -277,76 +656,86 @@ fn delete_thumbnail_file_cmd(media_path: String, file_path: String) -> Result<()
 }
 
 #[tauri::command]
-fn open_thumbnail_dir_cmd(media_path: String) -> Result<String, String> {
+fn open_thumbnail_dir_cmd(app: AppHandle, media_path: String) -> Result<String, String> {
     let dir = episode_thumbnail_dir(&media_path)?;
     fs::create_dir_all(&dir).map_err(|e| format!("Erro ao criar pasta .creator/thumbnail: {e}"))?;
     let dir_str = dir.to_string_lossy().to_string();
-    #[cfg(target_os = "windows")]
-    {
-        no_window_command("cmd")
-            .args(["/C", "start", "", &dir_str])
-            .spawn()
-            .map_err(|e| format!("Erro ao abrir pasta .creator/thumbnail: {e}"))?;
-    }
+    app.opener()
+        .open_path(&dir_str, None::<&str>)
+        .map_err(|e| format!("Erro ao abrir pasta .creator/thumbnail: {e}"))?;
     Ok(dir_str)
 }
 
 #[tauri::command]
 fn copy_file_cmd(source: String, destination: String) -> Result<String, String> {
-    let dest = Path::new(&destination);
+    let app_dir = app_data_dir()?;
+    let (src, dest) = validate_safe_image_copy(&source, &destination, &app_dir)?;
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Erro ao criar pasta destino: {e}"))?;
     }
-    fs::copy(&source, dest).map_err(|e| format!("Erro ao salvar imagem: {e}"))?;
+    fs::copy(&src, &dest).map_err(|e| format!("Erro ao salvar imagem: {e}"))?;
     Ok(destination)
 }
 
 #[tauri::command]
-fn probe_media_cmd(media_path: String) -> Result<MediaInfo, String> {
+fn probe_media_cmd(app: AppHandle, media_path: String) -> Result<MediaInfo, String> {
+    allow_episode_creator_asset_scope(&app, &media_path);
     probe_media(&media_path)
 }
 
 #[tauri::command]
-fn scan_episode_files_cmd(media_path: String) -> Result<EpisodeFilesScan, String> {
+fn scan_episode_files_cmd(app: AppHandle, media_path: String) -> Result<EpisodeFilesScan, String> {
+    allow_episode_creator_asset_scope(&app, &media_path);
     scan_episode_files(&media_path)
 }
 
 #[tauri::command]
 fn prepare_audio_preview_cmd(
+    app: AppHandle,
     media_path: String,
     track_number: u32,
     start_sec: f64,
     duration_sec: f64,
 ) -> Result<String, String> {
+    allow_episode_creator_asset_scope(&app, &media_path);
     let clip = prepare_audio_preview_clip(&media_path, track_number, start_sec, duration_sec)?;
     Ok(clip.to_string_lossy().to_string())
 }
 
 #[tauri::command]
 fn save_text_file_cmd(path: String, content: String) -> Result<String, String> {
-    let p = Path::new(&path);
+    let app_dir = app_data_dir()?;
+    let p = validate_safe_text_file_path(&path, &app_dir)?;
     if let Some(parent) = p.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Erro criando pasta: {e}"))?;
     }
-    fs::write(p, content).map_err(|e| format!("Erro salvando arquivo: {e}"))?;
+    fs::write(&p, content).map_err(|e| format!("Erro salvando arquivo: {e}"))?;
     Ok(path)
 }
 
 #[tauri::command]
 fn read_text_file_cmd(path: String) -> Result<String, String> {
-    fs::read_to_string(&path).map_err(|e| format!("Erro lendo arquivo: {e}"))
+    let app_dir = app_data_dir()?;
+    let p = validate_safe_text_file_path(&path, &app_dir)?;
+    let meta = fs::metadata(&p).map_err(|e| format!("Erro lendo arquivo: {e}"))?;
+    if meta.len() > MAX_TEXT_FILE_BYTES {
+        return Err("O arquivo excede o limite máximo permitido de 20 MB.".to_string());
+    }
+    fs::read_to_string(&p).map_err(|e| format!("Erro lendo arquivo: {e}"))
 }
 
 #[tauri::command]
-fn open_path_cmd(path: String) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        no_window_command("cmd")
-            .args(["/C", "start", "", &path])
-            .spawn()
-            .map_err(|e| format!("Erro ao abrir caminho: {e}"))?;
+fn open_path_cmd(app: AppHandle, path: String) -> Result<(), String> {
+    match validate_open_target(&path)? {
+        OpenTarget::Url(url) => app
+            .opener()
+            .open_url(&url, None::<&str>)
+            .map_err(|e| format!("Erro ao abrir URL: {e}")),
+        OpenTarget::Path(local_path) => app
+            .opener()
+            .open_path(&local_path, None::<&str>)
+            .map_err(|e| format!("Erro ao abrir caminho: {e}")),
     }
-    Ok(())
 }
 
 #[tauri::command]
@@ -393,11 +782,22 @@ async fn test_gemini_cmd(api_key: String, model: String) -> Result<Value, String
 }
 
 #[tauri::command]
-async fn generate_thumbnail_cmd(mut req: ThumbnailRequest) -> Result<Value, String> {
+async fn generate_thumbnail_cmd(app: AppHandle, mut req: ThumbnailRequest) -> Result<Value, String> {
     let data = load_app_data()?;
     let api_key = data.settings.gemini_api_key;
     if req.custom_prompt.as_deref().unwrap_or("").trim().is_empty() {
         req.custom_prompt = Some(data.settings.prompt_thumbnail);
+    }
+    if let Some(out_path) = req.output_path.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Some(parent) = Path::new(out_path).parent() {
+            if let Ok(app_dir) = app_data_dir() {
+                if !is_inside_dir(parent, &app_dir) {
+                    let _ = app
+                        .asset_protocol_scope()
+                        .allow_directory(parent, true);
+                }
+            }
+        }
     }
     tauri::async_runtime::spawn_blocking(move || run_gemini_thumbnail(&api_key, req))
         .await
@@ -448,12 +848,14 @@ fn cancel_audio_master_cmd(state: State<'_, AudioMasterState>) -> Result<(), Str
 
 #[tauri::command]
 async fn prepare_master_preview_cmd(
+    app: AppHandle,
     media_path: String,
     game_track: u32,
     mic_track: u32,
     start_sec: f64,
     preset: Option<AudioPreset>,
 ) -> Result<AudioPreviewPair, String> {
+    allow_episode_creator_asset_scope(&app, &media_path);
     let p = preset.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
         prepare_master_preview(&media_path, game_track, mic_track, start_sec, &p)
@@ -688,6 +1090,31 @@ fn cancel_youtube_upload_cmd(state: State<'_, YoutubeUploadState>) -> Result<(),
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let mut safe_dirs = Vec::new();
+            if let Ok(d) = series_covers_dir() {
+                safe_dirs.push(d);
+            }
+            if let Ok(d) = face_refs_dir() {
+                safe_dirs.push(d);
+            }
+            let tmp = std::env::temp_dir();
+            for sub in [
+                "creator_console_previews",
+                "creator_console_master_preview",
+                "creator_console_thumbs",
+            ] {
+                let d = tmp.join(sub);
+                let _ = fs::create_dir_all(&d);
+                safe_dirs.push(d);
+            }
+            let scope = app.asset_protocol_scope();
+            for dir in safe_dirs {
+                let _ = scope.allow_directory(&dir, true);
+            }
+            Ok(())
+        })
         .manage(WorkerState::default())
         .manage(AudioMasterState::default())
         .manage(YoutubeUploadState::default())
@@ -740,4 +1167,158 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("erro ao executar Creator Console");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_open_target_allows_safe_urls_and_paths_and_blocks_dangerous_inputs() {
+        assert_eq!(
+            validate_open_target("https://youtu.be/abc123").unwrap(),
+            OpenTarget::Url("https://youtu.be/abc123".into())
+        );
+        assert_eq!(
+            validate_open_target("https://studio.youtube.com/video/abc/edit").unwrap(),
+            OpenTarget::Url("https://studio.youtube.com/video/abc/edit".into())
+        );
+
+        assert!(validate_open_target("https://evil.example.com/phish").is_err());
+        assert!(validate_open_target("https://youtu.be@evil.example.com/x").is_err());
+        assert!(validate_open_target("http://youtu.be/abc123").is_err());
+        assert!(validate_open_target("file:///C:/Windows/win.ini").is_err());
+        assert!(validate_open_target("javascript:alert(1)").is_err());
+        assert!(validate_open_target("https://youtu.be/a\r\nb").is_err());
+
+        let tmp = std::env::temp_dir().join(format!("cc_open_test_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let safe_txt = tmp.join("transcricao.txt");
+        fs::write(&safe_txt, "ok").unwrap();
+        let bad_bat = tmp.join("evil.bat");
+        fs::write(&bad_bat, "@echo off").unwrap();
+        let bad_exe = tmp.join("evil.EXE");
+        fs::write(&bad_exe, "mz").unwrap();
+
+        assert!(matches!(
+            validate_open_target(safe_txt.to_str().unwrap()),
+            Ok(OpenTarget::Path(_))
+        ));
+        assert!(matches!(
+            validate_open_target(tmp.to_str().unwrap()),
+            Ok(OpenTarget::Path(_))
+        ));
+        assert!(validate_open_target(bad_bat.to_str().unwrap()).is_err());
+        assert!(validate_open_target(bad_exe.to_str().unwrap()).is_err());
+        assert!(validate_open_target(tmp.join("missing.txt").to_str().unwrap()).is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn validate_file_helpers_block_traversal_and_app_data_dir() {
+        let tmp = std::env::temp_dir().join(format!("cc_path_test_{}", uuid::Uuid::new_v4()));
+        let app_dir = tmp.join("CreatorConsole");
+        let face_dir = app_dir.join("face_refs");
+        let work_dir = tmp.join("episodes");
+        fs::create_dir_all(&face_dir).unwrap();
+        fs::create_dir_all(&work_dir).unwrap();
+
+        // Text file validation
+        let ok_txt = work_dir.join("seo.txt");
+        assert!(validate_safe_text_file_path(ok_txt.to_str().unwrap(), &app_dir).is_ok());
+        let ok_json = work_dir.join("youtube.json");
+        assert!(validate_safe_text_file_path(ok_json.to_str().unwrap(), &app_dir).is_ok());
+        assert!(validate_safe_text_file_path(
+            app_dir.join("youtube_token.json").to_str().unwrap(),
+            &app_dir
+        )
+        .is_err());
+        assert!(validate_safe_text_file_path(
+            work_dir.join("..").join("CreatorConsole").join("config.json").to_str().unwrap(),
+            &app_dir
+        )
+        .is_err());
+        assert!(validate_safe_text_file_path(
+            work_dir.join("script.ps1").to_str().unwrap(),
+            &app_dir
+        )
+        .is_err());
+
+        // Image copy validation
+        let src_img = work_dir.join("thumb.jpg");
+        let dst_img = work_dir.join("thumb_copy.png");
+        fs::write(&src_img, b"img").unwrap();
+        assert!(validate_safe_image_copy(
+            src_img.to_str().unwrap(),
+            dst_img.to_str().unwrap(),
+            &app_dir
+        )
+        .is_ok());
+        assert!(validate_safe_image_copy(
+            src_img.to_str().unwrap(),
+            app_dir.join("cover.jpg").to_str().unwrap(),
+            &app_dir
+        )
+        .is_err());
+        assert!(validate_safe_image_copy(
+            src_img.to_str().unwrap(),
+            work_dir.join("bad.exe").to_str().unwrap(),
+            &app_dir
+        )
+        .is_err());
+
+        // safe_remove_inside_dir
+        let ref_file = face_dir.join("face_1.jpg");
+        fs::write(&ref_file, b"face").unwrap();
+        let outside_file = work_dir.join("keep.jpg");
+        fs::write(&outside_file, b"keep").unwrap();
+        assert!(safe_remove_inside_dir(outside_file.to_str().unwrap(), &face_dir).is_err());
+        assert!(outside_file.exists());
+        assert!(safe_remove_inside_dir(ref_file.to_str().unwrap(), &face_dir).is_ok());
+        assert!(!ref_file.exists());
+
+        // Prefix collision check (CreatorConsole_other must NOT match CreatorConsole)
+        let sibling_dir = tmp.join("CreatorConsole_other");
+        let sibling_txt = sibling_dir.join("notes.txt");
+        assert!(validate_safe_text_file_path(sibling_txt.to_str().unwrap(), &app_dir).is_ok());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn is_public_ip_blocks_private_loopback_link_local_and_mapped_ipv4() {
+        assert!(is_public_ip("8.8.8.8".parse().unwrap()));
+        assert!(is_public_ip("2606:4700:4700::1111".parse().unwrap()));
+
+        for blocked in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.10",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fc00::1",
+            "fe80::1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(!is_public_ip(ip), "expected {blocked} to be blocked");
+        }
+
+        assert!(validate_public_https_url("http://8.8.8.8/a.png").is_err());
+        assert!(validate_public_https_url("https://localhost/a.png").is_err());
+        assert!(validate_public_https_url("https://127.0.0.1/a.png").is_err());
+        assert!(validate_public_https_url("https://169.254.169.254/latest/meta-data").is_err());
+        assert!(validate_public_https_url("https://[::1]/a.png").is_err());
+        assert!(validate_public_https_url("https://user@8.8.8.8/a.png").is_err());
+    }
 }

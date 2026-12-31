@@ -15,6 +15,21 @@ pub fn no_window_command(program: &str) -> Command {
     cmd
 }
 
+pub fn system32_command(program: &str) -> Command {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(sys_root) = std::env::var("SystemRoot") {
+            let full_path = Path::new(&sys_root).join("System32").join(program);
+            if full_path.is_file() {
+                let mut cmd = Command::new(full_path);
+                cmd.creation_flags(CREATE_NO_WINDOW);
+                return cmd;
+            }
+        }
+    }
+    no_window_command(program)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioTrack {
     pub track_number: u32,
@@ -70,6 +85,7 @@ pub fn probe_media(media_path: &str) -> Result<MediaInfo, String> {
             "a",
             "-of",
             "json",
+            "-i",
             media_path,
         ])
         .output()

@@ -30,10 +30,16 @@ CreatorConsole.exe
 *.flac
 *.mp3
 
-# Secrets & local config (API keys stay in %APPDATA%\CreatorConsole\config.json)
+# Secrets & local config (API keys and OAuth tokens stay in %APPDATA%\CreatorConsole\)
 .env
 .env.*
 config.json
+client_secret*.json
+*client_secret*.json
+youtube_token.json
+drive_token.json
+*_token.json
+sync_state.json
 
 # OS / Editor temp files
 .DS_Store

@@ -9,6 +9,8 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlencode
+from urllib.request import Request as UrlRequest, urlopen
 
 import httplib2
 from google.auth import exceptions as auth_exceptions
@@ -305,12 +307,38 @@ def connect_youtube_account(
     return get_youtube_status(client_secret_path, token_path, drive_token_path)
 
 
+def revoke_google_token_file(token_path: Path, timeout: float = 5.0) -> bool:
+    """Revoga o refresh_token (ou access_token) no endpoint oficial do Google antes de apagar localmente."""
+    if not token_path.is_file():
+        return False
+    try:
+        payload = json.loads(token_path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            return False
+        token_value = str(payload.get("refresh_token") or payload.get("token") or "").strip()
+        if not token_value:
+            return False
+        body = urlencode({"token": token_value}).encode("utf-8")
+        req = UrlRequest(
+            "https://oauth2.googleapis.com/revoke",
+            data=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            method="POST",
+        )
+        with urlopen(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+            return 200 <= int(status) < 300
+    except Exception:
+        return False
+
+
 def disconnect_youtube_account(
     client_secret_path: Path,
     token_path: Path,
     drive_token_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Remove apenas o token OAuth do YouTube, mantendo o Google Drive conectado."""
+    """Revoga e remove apenas o token OAuth do YouTube, mantendo o Google Drive conectado."""
+    revoke_google_token_file(token_path)
     if token_path.exists():
         token_path.unlink(missing_ok=True)
     return get_youtube_status(client_secret_path, token_path, drive_token_path)

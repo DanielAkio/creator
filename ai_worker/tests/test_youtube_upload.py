@@ -242,8 +242,14 @@ def test_get_youtube_status_tracks_independent_tokens_and_drive_errors(
     assert st_both["drive_connected"] is True
     assert st_both["drive_email"] == "criador@gmail.com"
 
-    # 3. Desconectar YouTube mantém Drive conectado!
+    # 3. Desconectar YouTube revoga token (mockado) e mantém Drive conectado!
+    revoked_calls: list[Path] = []
+    monkeypatch.setattr(
+        "ai_worker.youtube_upload.revoke_google_token_file",
+        lambda p: revoked_calls.append(p) or True,
+    )
     st_drive_only = disconnect_youtube_account(secret, yt_token, drive_token)
+    assert revoked_calls == [yt_token]
     assert st_drive_only["connected"] is False
     assert st_drive_only["drive_connected"] is True
     assert not yt_token.exists()
@@ -504,3 +510,48 @@ def test_estimate_next_episode_from_playlist_and_uploads(
         "source": "channel_uploads",
         "matched_videos": 1,
     }
+
+
+def test_revoke_google_token_file_posts_refresh_token_and_tolerates_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_worker.youtube_upload import revoke_google_token_file
+
+    missing = tmp_path / "missing_token.json"
+    assert revoke_google_token_file(missing) is False
+
+    token_file = tmp_path / "youtube_token.json"
+    token_file.write_text(
+        json.dumps({"token": "access-123", "refresh_token": "refresh-456"}),
+        encoding="utf-8",
+    )
+
+    captured: dict = {}
+
+    class FakeResp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=5.0):
+        captured["url"] = req.full_url
+        captured["method"] = req.get_method()
+        captured["data"] = req.data
+        captured["timeout"] = timeout
+        return FakeResp()
+
+    monkeypatch.setattr("ai_worker.youtube_upload.urlopen", fake_urlopen)
+    assert revoke_google_token_file(token_file) is True
+    assert captured["url"] == "https://oauth2.googleapis.com/revoke"
+    assert captured["method"] == "POST"
+    assert b"token=refresh-456" in captured["data"]
+
+    def failing_urlopen(_req, timeout=5.0):
+        raise OSError("offline")
+
+    monkeypatch.setattr("ai_worker.youtube_upload.urlopen", failing_urlopen)
+    assert revoke_google_token_file(token_file) is False

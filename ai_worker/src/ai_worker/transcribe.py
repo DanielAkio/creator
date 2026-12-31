@@ -9,6 +9,7 @@ from typing import Callable
 import numpy as np
 
 QWEN3_ASR_MODEL = "Qwen/Qwen3-ASR-1.7B-hf"
+QWEN3_ASR_REVISION = "bcd2b5b7f32b480ab5790554cfa8347f246a14f3"
 SAMPLE_RATE = 16000
 
 
@@ -113,8 +114,18 @@ def run_transcription(
         dev_label = "GPU (CUDA)" if dev == "cuda" else "CPU"
         _emit({"type": "status", "message": f"Carregando '{QWEN3_ASR_MODEL}' em {dev_label}..."})
         try:
-            processor = AutoProcessor.from_pretrained(QWEN3_ASR_MODEL)
-            model = AutoModelForMultimodalLM.from_pretrained(QWEN3_ASR_MODEL, dtype=dtype).to(dev).eval()
+            processor = AutoProcessor.from_pretrained(
+                QWEN3_ASR_MODEL, revision=QWEN3_ASR_REVISION
+            )
+            model = (
+                AutoModelForMultimodalLM.from_pretrained(
+                    QWEN3_ASR_MODEL,
+                    revision=QWEN3_ASR_REVISION,
+                    dtype=dtype,
+                )
+                .to(dev)
+                .eval()
+            )
             dev_used = dev
             compute_used = str(dtype).replace("torch.", "")
             break

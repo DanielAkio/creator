@@ -57,7 +57,7 @@ const DEFAULT_PROMPT_SEO_DESCRIPTION = `Você é um roteirista especialista em d
 ### Regras Obrigatórias para a Descrição do Episódio (\`episode_summary\`)
 1. Escreva apenas 2 a 3 frases curtas, envolventes e naturais resumindo exclusivamente o que aconteceu neste episódio.
 2. Escreva SEMPRE em **primeira pessoa** (como se fosse o próprio criador falando com o público: 'Neste episódio começamos...', 'Exploramos...', 'Enfrentei...', 'Descobrimos...').
-3. **NUNCA escreva em terceira pessoa e NUNCA cite o nome do criador** (ex: nunca diga 'Daniel...', 'o criador...', 'o jogador...').
+3. **NUNCA escreva em terceira pessoa e NUNCA cite o nome do criador** (ex: nunca cite o nome próprio do criador, nem diga 'o criador...' ou 'o jogador...').
 4. NÃO repita a explicação base do jogo e NÃO inclua hashtags — ambos são anexados automaticamente pela Série.
 5. NÃO entregue os grandes spoilers do final do episódio; crie curiosidade na medida certa.
 

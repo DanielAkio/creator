@@ -455,7 +455,10 @@ def connect_drive_account(client_secret_path: Path, drive_token_path: Path) -> d
 
 
 def disconnect_drive_account(drive_token_path: Path) -> dict[str, Any]:
-    """Remove apenas o token OAuth do Google Drive, mantendo o YouTube conectado."""
+    """Revoga e remove apenas o token OAuth do Google Drive, mantendo o YouTube conectado."""
+    from ai_worker.youtube_upload import revoke_google_token_file
+
+    revoke_google_token_file(drive_token_path)
     if drive_token_path.exists():
         drive_token_path.unlink(missing_ok=True)
     return {"drive_connected": False}

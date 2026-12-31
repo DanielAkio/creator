@@ -1,4 +1,4 @@
-use crate::media::{extract_wav_for_transcription, no_window_command};
+use crate::media::{extract_wav_for_transcription, no_window_command, system32_command};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
@@ -39,13 +39,6 @@ pub struct DriveSyncState {
 pub fn resolve_python_exe() -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
 
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("ai_worker").join(".venv").join("Scripts").join("python.exe"));
-        if let Some(parent) = cwd.parent() {
-            candidates.push(parent.join("ai_worker").join(".venv").join("Scripts").join("python.exe"));
-        }
-    }
-
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("ai_worker").join(".venv").join("Scripts").join("python.exe"));
@@ -56,6 +49,13 @@ pub fn resolve_python_exe() -> Result<PathBuf, String> {
                     }
                 }
             }
+        }
+    }
+
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("ai_worker").join(".venv").join("Scripts").join("python.exe"));
+        if let Some(parent) = cwd.parent() {
+            candidates.push(parent.join("ai_worker").join(".venv").join("Scripts").join("python.exe"));
         }
     }
 
@@ -168,7 +168,7 @@ pub fn cancel_active_worker(state_pid: &Arc<Mutex<Option<u32>>>) -> Result<(), S
     if let Some(pid) = pid_opt {
         #[cfg(target_os = "windows")]
         {
-            let _ = no_window_command("taskkill")
+            let _ = system32_command("taskkill.exe")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .output();
         }

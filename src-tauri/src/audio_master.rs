@@ -1,4 +1,4 @@
-use crate::media::{no_window_command, probe_media};
+use crate::media::{no_window_command, probe_media, system32_command};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -172,7 +172,7 @@ impl AudioMasterState {
         };
         #[cfg(target_os = "windows")]
         for pid in pids {
-            let _ = no_window_command("taskkill")
+            let _ = system32_command("taskkill.exe")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .output();
         }
@@ -281,15 +281,45 @@ pub fn parse_loudnorm_json(stderr: &str) -> Result<LoudnormStats, String> {
         .map_err(|e| format!("Falha ao interpretar métricas loudnorm: {e}"))
 }
 
-fn build_loudnorm_pass2(target_i: f32, target_tp: f32, target_lra: f32, stats: &LoudnormStats) -> String {
-    // Se a faixa for silêncio absoluto (-inf), cai no modo dinâmico seguro sem measured_*
-    if stats.input_i.contains("inf") || stats.input_thresh.contains("inf") {
-        return format!("loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}");
+fn parse_loudnorm_metric(raw: &str, field: &str) -> Result<Option<f64>, String> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("-inf")
+        || trimmed.eq_ignore_ascii_case("inf")
+        || trimmed.eq_ignore_ascii_case("+inf")
+    {
+        return Ok(None);
     }
-    format!(
-        "loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:measured_I={}:measured_TP={}:measured_LRA={}:measured_thresh={}:offset={}:linear=true",
-        stats.input_i, stats.input_tp, stats.input_lra, stats.input_thresh, stats.target_offset
-    )
+    let val = trimmed
+        .parse::<f64>()
+        .map_err(|_| format!("Métrica loudnorm inválida em '{field}': {trimmed}"))?;
+    if !val.is_finite() {
+        return Err(format!("Métrica loudnorm não finita em '{field}': {trimmed}"));
+    }
+    Ok(Some(val))
+}
+
+fn build_loudnorm_pass2(
+    target_i: f32,
+    target_tp: f32,
+    target_lra: f32,
+    stats: &LoudnormStats,
+) -> Result<String, String> {
+    let input_i = parse_loudnorm_metric(&stats.input_i, "input_i")?;
+    let input_tp = parse_loudnorm_metric(&stats.input_tp, "input_tp")?;
+    let input_lra = parse_loudnorm_metric(&stats.input_lra, "input_lra")?;
+    let input_thresh = parse_loudnorm_metric(&stats.input_thresh, "input_thresh")?;
+    let target_offset = parse_loudnorm_metric(&stats.target_offset, "target_offset")?;
+
+    // Se a faixa for silêncio absoluto (-inf), cai no modo dinâmico seguro sem measured_*
+    let (Some(i), Some(tp), Some(lra), Some(thresh), Some(offset)) =
+        (input_i, input_tp, input_lra, input_thresh, target_offset)
+    else {
+        return Ok(format!("loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}"));
+    };
+
+    Ok(format!(
+        "loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:measured_I={i:.2}:measured_TP={tp:.2}:measured_LRA={lra:.2}:measured_thresh={thresh:.2}:offset={offset:.2}:linear=true"
+    ))
 }
 
 fn format_eta(seconds: f64) -> String {
@@ -505,22 +535,22 @@ fn build_final_filter_complex(
     mic_stats: &LoudnormStats,
     game_stats: Option<&LoudnormStats>,
     preset: &AudioPreset,
-) -> String {
-    let mic_ln = build_loudnorm_pass2(preset.voice_lufs, -1.0, 11.0, mic_stats);
+) -> Result<String, String> {
+    let mic_ln = build_loudnorm_pass2(preset.voice_lufs, -1.0, 11.0, mic_stats)?;
 
     if let (Some(g_track), Some(g_stats)) = (game_track, game_stats) {
         let game_idx = g_track.saturating_sub(1);
-        let game_ln = build_loudnorm_pass2(preset.game_lufs, -2.0, 14.0, g_stats);
-        format!(
+        let game_ln = build_loudnorm_pass2(preset.game_lufs, -2.0, 14.0, g_stats)?;
+        Ok(format!(
             "[1:a:0]{mic_ln},aformat=sample_rates=48000:channel_layouts=stereo,asplit=2[mic_mix][mic_sc];\
              [0:a:{game_idx}]{game_ln},aformat=sample_rates=48000:channel_layouts=stereo[game_norm];\
              [game_norm][mic_sc]sidechaincompress=threshold=0.04:ratio=3:attack=25:release=300[game_ducked];\
              [game_ducked][mic_mix]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[final_a]"
-        )
+        ))
     } else {
-        format!(
+        Ok(format!(
             "[1:a:0]{mic_ln},aformat=sample_rates=48000:channel_layouts=stereo,alimiter=limit=0.95[final_a]"
-        )
+        ))
     }
 }
 
@@ -666,12 +696,18 @@ pub fn run_audio_master(
     let step2_label = "Etapa 2/2: Mixando LUFS e atualizando vídeo";
     emit(0.55, &format!("{step2_label}..."));
 
-    let filter_complex = build_final_filter_complex(
+    let filter_complex = match build_final_filter_complex(
         if use_game_track { Some(req.game_track) } else { None },
         &mic_stats,
         game_stats.as_ref(),
         &req.preset,
-    );
+    ) {
+        Ok(fc) => fc,
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp_mic_flac);
+            return Err(e);
+        }
+    };
 
     let parent = in_path
         .parent()
@@ -973,6 +1009,48 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn build_loudnorm_pass2_validates_numeric_metrics_and_handles_inf() {
+        let valid = LoudnormStats {
+            input_i: "-24.50".into(),
+            input_tp: "-3.10".into(),
+            input_lra: "6.40".into(),
+            input_thresh: "-35.20".into(),
+            target_offset: "0.12".into(),
+        };
+        let pass2 = build_loudnorm_pass2(-14.0, -1.0, 11.0, &valid).unwrap();
+        assert!(pass2.contains("measured_I=-24.50"));
+        assert!(pass2.contains("offset=0.12:linear=true"));
+
+        let silent = LoudnormStats {
+            input_i: "-inf".into(),
+            input_tp: "-inf".into(),
+            input_lra: "0.00".into(),
+            input_thresh: "-inf".into(),
+            target_offset: "0.00".into(),
+        };
+        let dynamic = build_loudnorm_pass2(-14.0, -1.0, 11.0, &silent).unwrap();
+        assert_eq!(dynamic, "loudnorm=I=-14:TP=-1:LRA=11");
+
+        let malicious = LoudnormStats {
+            input_i: "-24.0,aeval=0".into(),
+            input_tp: "-3.10".into(),
+            input_lra: "6.40".into(),
+            input_thresh: "-35.20".into(),
+            target_offset: "0.12".into(),
+        };
+        assert!(build_loudnorm_pass2(-14.0, -1.0, 11.0, &malicious).is_err());
+
+        let nan_stats = LoudnormStats {
+            input_i: "NaN".into(),
+            input_tp: "-3.10".into(),
+            input_lra: "6.40".into(),
+            input_thresh: "-35.20".into(),
+            target_offset: "0.12".into(),
+        };
+        assert!(build_loudnorm_pass2(-14.0, -1.0, 11.0, &nan_stats).is_err());
     }
 
     #[test]

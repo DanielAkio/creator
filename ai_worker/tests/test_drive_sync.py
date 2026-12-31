@@ -161,7 +161,7 @@ def _setup_auth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: FakeAppD
 
 def test_path_portability_and_traversal_rejection() -> None:
     assert (
-        normalize_portable_path(r"C:\Users\danie\AppData\Roaming\CreatorConsole\series_covers\c1.png")
+        normalize_portable_path(r"C:\Users\creator\AppData\Roaming\CreatorConsole\series_covers\c1.png")
         == "series_covers/c1.png"
     )
     assert (
