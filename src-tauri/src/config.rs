@@ -119,6 +119,10 @@ pub fn youtube_token_path() -> Result<PathBuf, String> {
     Ok(app_data_dir()?.join("youtube_token.json"))
 }
 
+pub fn drive_token_path() -> Result<PathBuf, String> {
+    Ok(app_data_dir()?.join("drive_token.json"))
+}
+
 fn is_safe_asset_filename(name: &str) -> bool {
     !name.is_empty()
         && name != "."

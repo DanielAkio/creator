@@ -355,16 +355,94 @@ fn run_youtube_simple_cmd(cmd_name: &str, client_secret: &Path, token: &Path) ->
     parse_worker_single_result(&output.stdout, &output.stderr)
 }
 
-pub fn run_youtube_status(client_secret: &Path, token: &Path) -> Result<Value, String> {
-    run_youtube_simple_cmd("youtube-status", client_secret, token)
+fn run_youtube_status_cmd(
+    cmd_name: &str,
+    client_secret: &Path,
+    token: &Path,
+    drive_token: &Path,
+) -> Result<Value, String> {
+    let python = resolve_python_exe()?;
+    let output = no_window_command(python.to_str().ok_or("Caminho Python inválido")?)
+        .args([
+            "-m",
+            "ai_worker.main",
+            cmd_name,
+            "--client-secret",
+            client_secret.to_str().ok_or("Caminho client_secret inválido")?,
+            "--token",
+            token.to_str().ok_or("Caminho token inválido")?,
+            "--drive-token",
+            drive_token.to_str().ok_or("Caminho drive_token inválido")?,
+        ])
+        .output()
+        .map_err(|e| format!("Erro executando {cmd_name}: {e}"))?;
+
+    parse_worker_single_result(&output.stdout, &output.stderr)
 }
 
-pub fn run_youtube_connect(client_secret: &Path, token: &Path) -> Result<Value, String> {
-    run_youtube_simple_cmd("youtube-connect", client_secret, token)
+pub fn run_youtube_status(
+    client_secret: &Path,
+    token: &Path,
+    drive_token: &Path,
+) -> Result<Value, String> {
+    run_youtube_status_cmd("youtube-status", client_secret, token, drive_token)
 }
 
-pub fn run_youtube_disconnect(client_secret: &Path, token: &Path) -> Result<Value, String> {
-    run_youtube_simple_cmd("youtube-disconnect", client_secret, token)
+pub fn run_youtube_connect(
+    client_secret: &Path,
+    token: &Path,
+    drive_token: &Path,
+) -> Result<Value, String> {
+    run_youtube_status_cmd("youtube-connect", client_secret, token, drive_token)
+}
+
+pub fn run_youtube_disconnect(
+    client_secret: &Path,
+    token: &Path,
+    drive_token: &Path,
+) -> Result<Value, String> {
+    run_youtube_status_cmd("youtube-disconnect", client_secret, token, drive_token)
+}
+
+fn run_drive_auth_cmd(
+    cmd_name: &str,
+    client_secret: &Path,
+    drive_token: &Path,
+    youtube_token: &Path,
+) -> Result<Value, String> {
+    let python = resolve_python_exe()?;
+    let output = no_window_command(python.to_str().ok_or("Caminho Python inválido")?)
+        .args([
+            "-m",
+            "ai_worker.main",
+            cmd_name,
+            "--client-secret",
+            client_secret.to_str().ok_or("Caminho client_secret inválido")?,
+            "--token",
+            drive_token.to_str().ok_or("Caminho drive_token inválido")?,
+            "--youtube-token",
+            youtube_token.to_str().ok_or("Caminho youtube_token inválido")?,
+        ])
+        .output()
+        .map_err(|e| format!("Erro executando {cmd_name}: {e}"))?;
+
+    parse_worker_single_result(&output.stdout, &output.stderr)
+}
+
+pub fn run_drive_connect(
+    client_secret: &Path,
+    drive_token: &Path,
+    youtube_token: &Path,
+) -> Result<Value, String> {
+    run_drive_auth_cmd("drive-connect", client_secret, drive_token, youtube_token)
+}
+
+pub fn run_drive_disconnect(
+    client_secret: &Path,
+    drive_token: &Path,
+    youtube_token: &Path,
+) -> Result<Value, String> {
+    run_drive_auth_cmd("drive-disconnect", client_secret, drive_token, youtube_token)
 }
 
 pub fn run_youtube_playlists(client_secret: &Path, token: &Path) -> Result<Value, String> {

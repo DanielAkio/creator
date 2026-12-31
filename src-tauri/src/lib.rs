@@ -9,7 +9,7 @@ use audio_master::{
 };
 
 use config::{
-    app_data_dir, ensure_portable_config_on_disk, face_refs_dir, load_app_data,
+    app_data_dir, drive_token_path, ensure_portable_config_on_disk, face_refs_dir, load_app_data,
     remove_unused_cover_file, save_app_data, series_covers_dir, sync_state_path,
     youtube_client_secret_path, youtube_token_path, AppData, AppSettings, FaceExpression,
     SeriesProfile,
@@ -24,11 +24,11 @@ use std::fs;
 use std::path::Path;
 use tauri::{AppHandle, State};
 use worker::{
-    cancel_active_worker, cancel_youtube_upload, run_drive_sync, run_gemini_seo,
-    run_gemini_thumbnail, run_generate_series_info, run_test_gemini, run_transcription_job,
-    run_youtube_connect, run_youtube_create_playlist, run_youtube_disconnect,
-    run_youtube_estimate_episode, run_youtube_playlists, run_youtube_status,
-    run_youtube_upload_job, CreateYoutubePlaylistRequest, DriveSyncState,
+    cancel_active_worker, cancel_youtube_upload, run_drive_connect, run_drive_disconnect,
+    run_drive_sync, run_gemini_seo, run_gemini_thumbnail, run_generate_series_info,
+    run_test_gemini, run_transcription_job, run_youtube_connect, run_youtube_create_playlist,
+    run_youtube_disconnect, run_youtube_estimate_episode, run_youtube_playlists,
+    run_youtube_status, run_youtube_upload_job, CreateYoutubePlaylistRequest, DriveSyncState,
     EstimateYoutubeEpisodeRequest, SeoRequest, ThumbnailRequest, TranscribeRequest, WorkerState,
     YoutubeUploadRequest, YoutubeUploadState,
 };
@@ -497,7 +497,8 @@ async fn import_youtube_client_secret_cmd(source_path: String) -> Result<Value, 
     fs::write(&dest, content)
         .map_err(|e| format!("Erro ao salvar client_secret.json: {e}"))?;
     let token = youtube_token_path()?;
-    tauri::async_runtime::spawn_blocking(move || run_youtube_status(&dest, &token))
+    let drive_token = drive_token_path()?;
+    tauri::async_runtime::spawn_blocking(move || run_youtube_status(&dest, &token, &drive_token))
         .await
         .map_err(|e| format!("Erro interno verificando status do YouTube: {e}"))?
 }
@@ -506,6 +507,7 @@ async fn import_youtube_client_secret_cmd(source_path: String) -> Result<Value, 
 fn remove_youtube_client_secret_cmd() -> Result<Value, String> {
     let secret = youtube_client_secret_path()?;
     let token = youtube_token_path()?;
+    let drive_token = drive_token_path()?;
     let sync_state = sync_state_path()?;
     if secret.exists() {
         let _ = fs::remove_file(&secret);
@@ -513,14 +515,16 @@ fn remove_youtube_client_secret_cmd() -> Result<Value, String> {
     if token.exists() {
         let _ = fs::remove_file(&token);
     }
+    if drive_token.exists() {
+        let _ = fs::remove_file(&drive_token);
+    }
     if sync_state.exists() {
         let _ = fs::remove_file(&sync_state);
     }
     Ok(serde_json::json!({
         "has_client_secret": false,
         "connected": false,
-        "drive_connected": false,
-        "drive_needs_reconnect": false
+        "drive_connected": false
     }))
 }
 
@@ -528,16 +532,18 @@ fn remove_youtube_client_secret_cmd() -> Result<Value, String> {
 async fn get_youtube_status_cmd() -> Result<Value, String> {
     let secret = youtube_client_secret_path()?;
     let token = youtube_token_path()?;
-    tauri::async_runtime::spawn_blocking(move || run_youtube_status(&secret, &token))
+    let drive_token = drive_token_path()?;
+    tauri::async_runtime::spawn_blocking(move || run_youtube_status(&secret, &token, &drive_token))
         .await
-        .map_err(|e| format!("Erro interno verificando YouTube: {e}"))?
+        .map_err(|e| format!("Erro interno verificando Conta Google: {e}"))?
 }
 
 #[tauri::command]
 async fn connect_youtube_cmd() -> Result<Value, String> {
     let secret = youtube_client_secret_path()?;
     let token = youtube_token_path()?;
-    tauri::async_runtime::spawn_blocking(move || run_youtube_connect(&secret, &token))
+    let drive_token = drive_token_path()?;
+    tauri::async_runtime::spawn_blocking(move || run_youtube_connect(&secret, &token, &drive_token))
         .await
         .map_err(|e| format!("Erro interno conectando YouTube: {e}"))?
 }
@@ -546,16 +552,39 @@ async fn connect_youtube_cmd() -> Result<Value, String> {
 async fn disconnect_youtube_cmd() -> Result<Value, String> {
     let secret = youtube_client_secret_path()?;
     let token = youtube_token_path()?;
+    let drive_token = drive_token_path()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        run_youtube_disconnect(&secret, &token, &drive_token)
+    })
+    .await
+    .map_err(|e| format!("Erro interno desconectando YouTube: {e}"))?
+}
+
+#[tauri::command]
+async fn connect_google_drive_cmd() -> Result<Value, String> {
+    let secret = youtube_client_secret_path()?;
+    let token = youtube_token_path()?;
+    let drive_token = drive_token_path()?;
+    tauri::async_runtime::spawn_blocking(move || run_drive_connect(&secret, &drive_token, &token))
+        .await
+        .map_err(|e| format!("Erro interno conectando Google Drive: {e}"))?
+}
+
+#[tauri::command]
+async fn disconnect_google_drive_cmd() -> Result<Value, String> {
+    let secret = youtube_client_secret_path()?;
+    let token = youtube_token_path()?;
+    let drive_token = drive_token_path()?;
     let sync_state = sync_state_path()?;
     tauri::async_runtime::spawn_blocking(move || {
-        let res = run_youtube_disconnect(&secret, &token)?;
+        let res = run_drive_disconnect(&secret, &drive_token, &token)?;
         if sync_state.exists() {
             let _ = fs::remove_file(&sync_state);
         }
         Ok(res)
     })
     .await
-    .map_err(|e| format!("Erro interno desconectando YouTube: {e}"))?
+    .map_err(|e| format!("Erro interno desconectando Google Drive: {e}"))?
 }
 
 #[tauri::command]
@@ -571,7 +600,7 @@ async fn sync_google_drive_cmd(
     .to_string();
     let sync_lock = state.lock.clone();
     let secret = youtube_client_secret_path()?;
-    let token = youtube_token_path()?;
+    let drive_token = drive_token_path()?;
     let app_dir = app_data_dir()?;
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -579,7 +608,7 @@ async fn sync_google_drive_cmd(
             .lock()
             .map_err(|_| "Erro interno ao bloquear sincronização.".to_string())?;
         ensure_portable_config_on_disk()?;
-        let sync_result = run_drive_sync(&secret, &token, &app_dir, &sync_mode)?;
+        let sync_result = run_drive_sync(&secret, &drive_token, &app_dir, &sync_mode)?;
         let app_data = load_app_data()?;
         Ok(serde_json::json!({
             "sync": sync_result,
@@ -699,6 +728,8 @@ pub fn run() {
             get_youtube_status_cmd,
             connect_youtube_cmd,
             disconnect_youtube_cmd,
+            connect_google_drive_cmd,
+            disconnect_google_drive_cmd,
             list_youtube_playlists_cmd,
             create_youtube_playlist_cmd,
             estimate_youtube_episode_cmd,
