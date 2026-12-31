@@ -23,8 +23,9 @@ YOUTUBE_SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube",
 ]
-DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata"
-SCOPES = [*YOUTUBE_SCOPES, DRIVE_APPDATA_SCOPE]
+# Mantém apenas escopos do YouTube neste fluxo para evitar `servicerestricted`
+# ao selecionar um Canal de Marca (Brand Account), que não possui Google Drive.
+SCOPES = list(YOUTUBE_SCOPES)
 
 CHUNK_SIZE_BYTES = 8 * 1024 * 1024  # 8 MB
 MAX_RETRIES = 5
@@ -155,14 +156,6 @@ def build_video_body(
     }
 
 
-def has_drive_appdata_scope(creds: Any) -> bool:
-    """Retorna True se o token OAuth salvo possui o escopo drive.appdata."""
-    scopes = getattr(creds, "scopes", None)
-    if not scopes:
-        return False
-    return DRIVE_APPDATA_SCOPE in set(scopes)
-
-
 def load_credentials_detailed(token_path: Path) -> tuple[Credentials | None, dict[str, Any]]:
     """Carrega e renova o token OAuth salvo preservando os escopos reais concedidos."""
     if not token_path.is_file():
@@ -219,85 +212,80 @@ def _build_youtube_service(creds: Credentials):
     return build("youtube", "v3", credentials=creds, cache_discovery=False)
 
 
-def get_youtube_status(client_secret_path: Path, token_path: Path) -> dict[str, Any]:
-    """Verifica se há credenciais importadas e valida a sessão unificada (YouTube + Drive)."""
+def get_youtube_status(
+    client_secret_path: Path,
+    token_path: Path,
+    drive_token_path: Path | None = None,
+) -> dict[str, Any]:
+    """Verifica credenciais e valida independentemente as sessões do YouTube e do Google Drive."""
     has_client_secret = client_secret_path.is_file()
     if not has_client_secret:
         return {
             "has_client_secret": False,
             "connected": False,
             "drive_connected": False,
-            "drive_needs_reconnect": False,
         }
-
-    creds, cred_meta = load_credentials_detailed(token_path)
-    if not creds:
-        result: dict[str, Any] = {
-            "has_client_secret": True,
-            "connected": False,
-            "drive_connected": False,
-            "drive_needs_reconnect": False,
-        }
-        result.update(cred_meta)
-        return result
 
     status: dict[str, Any] = {
         "has_client_secret": True,
         "connected": False,
         "drive_connected": False,
-        "drive_needs_reconnect": False,
     }
 
-    try:
-        youtube = _build_youtube_service(creds)
-        res = youtube.channels().list(part="snippet", mine=True).execute()
-        items = res.get("items") or []
-        if not items:
-            status["error"] = "Nenhum canal do YouTube foi encontrado nesta conta Google."
-        else:
-            ch = items[0]
-            snippet = ch.get("snippet") or {}
-            thumbs = snippet.get("thumbnails") or {}
-            thumb_url = (
-                (thumbs.get("default") or {}).get("url")
-                or (thumbs.get("medium") or {}).get("url")
-                or ""
-            )
-            status.update(
-                {
-                    "connected": True,
-                    "channel_id": ch.get("id", ""),
-                    "channel_title": snippet.get("title", ""),
-                    "channel_handle": snippet.get("customUrl", ""),
-                    "channel_thumbnail": thumb_url,
-                }
-            )
-    except (auth_exceptions.TransportError, OSError, TimeoutError, httplib2.HttpLib2Error):
-        status["offline"] = True
-        status["error"] = (
-            "Sem conexão com a internet. O app continua funcionando normalmente com os dados locais."
-        )
-        return status
-    except Exception as exc:
-        status["error"] = f"Falha ao validar sessão do YouTube: {exc}"
-
-    if not has_drive_appdata_scope(creds):
-        status["drive_connected"] = False
-        status["drive_needs_reconnect"] = True
-        status["drive_error"] = (
-            "Reconecte sua Conta Google para autorizar o backup na pasta oculta do Google Drive."
-        )
+    creds, cred_meta = load_credentials_detailed(token_path)
+    if not creds:
+        status.update(cred_meta)
     else:
-        from ai_worker.drive_sync import check_drive_access
+        try:
+            youtube = _build_youtube_service(creds)
+            res = youtube.channels().list(part="snippet", mine=True).execute()
+            items = res.get("items") or []
+            if not items:
+                status["error"] = "Nenhum canal do YouTube foi encontrado nesta conta Google."
+            else:
+                ch = items[0]
+                snippet = ch.get("snippet") or {}
+                thumbs = snippet.get("thumbnails") or {}
+                thumb_url = (
+                    (thumbs.get("default") or {}).get("url")
+                    or (thumbs.get("medium") or {}).get("url")
+                    or ""
+                )
+                status.update(
+                    {
+                        "connected": True,
+                        "channel_id": ch.get("id", ""),
+                        "channel_title": snippet.get("title", ""),
+                        "channel_handle": snippet.get("customUrl", ""),
+                        "channel_thumbnail": thumb_url,
+                    }
+                )
+        except (auth_exceptions.TransportError, OSError, TimeoutError, httplib2.HttpLib2Error):
+            status["offline"] = True
+            status["error"] = (
+                "Sem conexão com a internet. O app continua funcionando normalmente com os dados locais."
+            )
+        except Exception as exc:
+            status["error"] = f"Falha ao validar sessão do YouTube: {exc}"
 
-        drive_info = check_drive_access(creds)
-        status.update(drive_info)
+    if drive_token_path is not None:
+        from ai_worker.drive_sync import get_drive_status
+
+        drive_info = get_drive_status(client_secret_path, drive_token_path)
+        for key, value in drive_info.items():
+            if key == "offline" and status.get("offline"):
+                continue
+            status[key] = value
 
     return status
 
 
-def connect_youtube_account(client_secret_path: Path, token_path: Path) -> dict[str, Any]:
-    """Abre o fluxo OAuth 2.0 unificado (YouTube + Drive appDataFolder) e salva o token."""
+def connect_youtube_account(
+    client_secret_path: Path,
+    token_path: Path,
+    drive_token_path: Path | None = None,
+) -> dict[str, Any]:
+    """Abre o fluxo OAuth 2.0 exclusivo do YouTube (compatível com Canal de Marca)."""
     validate_client_secret_file(client_secret_path)
 
     flow = InstalledAppFlow.from_client_secrets_file(str(client_secret_path), SCOPES)
@@ -307,27 +295,25 @@ def connect_youtube_account(client_secret_path: Path, token_path: Path) -> dict[
         access_type="offline",
         open_browser=True,
         success_message=(
-            "Conta Google conectada ao Creator Console (YouTube + Google Drive)! "
-            "Voce ja pode fechar esta aba."
+            "Canal do YouTube conectado ao Creator Console! Voce ja pode fechar esta aba."
         ),
     )
 
     token_path.parent.mkdir(parents=True, exist_ok=True)
     token_path.write_text(creds.to_json(), encoding="utf-8")
 
-    return get_youtube_status(client_secret_path, token_path)
+    return get_youtube_status(client_secret_path, token_path, drive_token_path)
 
 
-def disconnect_youtube_account(client_secret_path: Path, token_path: Path) -> dict[str, Any]:
-    """Remove o token OAuth local mantendo (se existir) o client_secret.json."""
+def disconnect_youtube_account(
+    client_secret_path: Path,
+    token_path: Path,
+    drive_token_path: Path | None = None,
+) -> dict[str, Any]:
+    """Remove apenas o token OAuth do YouTube, mantendo o Google Drive conectado."""
     if token_path.exists():
         token_path.unlink(missing_ok=True)
-    return {
-        "has_client_secret": client_secret_path.is_file(),
-        "connected": False,
-        "drive_connected": False,
-        "drive_needs_reconnect": False,
-    }
+    return get_youtube_status(client_secret_path, token_path, drive_token_path)
 
 
 def build_playlist_body(

@@ -12,6 +12,7 @@ import pytest
 
 from ai_worker.drive_sync import (
     CONFIG_REMOTE_NAME,
+    DRIVE_SCOPES,
     extract_referenced_assets,
     merge_configs,
     normalize_portable_path,
@@ -19,7 +20,6 @@ from ai_worker.drive_sync import (
     remote_to_portable_name,
     sync_app_data,
 )
-from ai_worker.youtube_upload import SCOPES
 
 
 class FakeAppDataStore:
@@ -134,7 +134,7 @@ class FakeDownloader:
 
 def _setup_auth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: FakeAppDataStore):
     secret = tmp_path / "youtube_client_secret.json"
-    token = tmp_path / "youtube_token.json"
+    token = tmp_path / "drive_token.json"
     secret.write_text("{}", encoding="utf-8")
     token.write_text("{}", encoding="utf-8")
 
@@ -142,7 +142,7 @@ def _setup_auth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: FakeAppD
         valid = True
         expired = False
         refresh_token = "rt"
-        scopes = list(SCOPES)
+        scopes = list(DRIVE_SCOPES)
 
     monkeypatch.setattr(
         "ai_worker.youtube_upload.load_credentials_detailed",

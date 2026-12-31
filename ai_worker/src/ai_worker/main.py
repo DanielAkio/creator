@@ -8,7 +8,11 @@ import os
 import sys
 from pathlib import Path
 
-from ai_worker.drive_sync import sync_app_data
+from ai_worker.drive_sync import (
+    connect_drive_account,
+    disconnect_drive_account,
+    sync_app_data,
+)
 from ai_worker.gemini_seo import (
     generate_series_info,
     generate_youtube_seo,
@@ -74,6 +78,15 @@ def main() -> None:
         p_yt = sub.add_parser(cmd_name)
         p_yt.add_argument("--client-secret", required=True)
         p_yt.add_argument("--token", required=True)
+        if cmd_name in ("youtube-status", "youtube-connect", "youtube-disconnect"):
+            p_yt.add_argument("--drive-token", required=False)
+
+    # Subcomandos: drive-connect / drive-disconnect
+    for cmd_name in ("drive-connect", "drive-disconnect"):
+        p_drv = sub.add_parser(cmd_name)
+        p_drv.add_argument("--client-secret", required=True)
+        p_drv.add_argument("--token", required=True)
+        p_drv.add_argument("--youtube-token", required=False)
 
     p_yt_pl = sub.add_parser("youtube-create-playlist")
     p_yt_pl.add_argument("--client-secret", required=True)
@@ -164,15 +177,40 @@ def main() -> None:
             emit_json({"type": "done", "data": result})
 
         elif args.command == "youtube-status":
-            result = get_youtube_status(Path(args.client_secret), Path(args.token))
+            drive_token = Path(args.drive_token) if args.drive_token else None
+            result = get_youtube_status(Path(args.client_secret), Path(args.token), drive_token)
             emit_json({"type": "done", "data": result})
 
         elif args.command == "youtube-connect":
-            result = connect_youtube_account(Path(args.client_secret), Path(args.token))
+            drive_token = Path(args.drive_token) if args.drive_token else None
+            result = connect_youtube_account(Path(args.client_secret), Path(args.token), drive_token)
             emit_json({"type": "done", "data": result})
 
         elif args.command == "youtube-disconnect":
-            result = disconnect_youtube_account(Path(args.client_secret), Path(args.token))
+            drive_token = Path(args.drive_token) if args.drive_token else None
+            result = disconnect_youtube_account(
+                Path(args.client_secret), Path(args.token), drive_token
+            )
+            emit_json({"type": "done", "data": result})
+
+        elif args.command == "drive-connect":
+            secret = Path(args.client_secret)
+            drive_token = Path(args.token)
+            drive_status = connect_drive_account(secret, drive_token)
+            if args.youtube_token:
+                result = get_youtube_status(secret, Path(args.youtube_token), drive_token)
+            else:
+                result = drive_status
+            emit_json({"type": "done", "data": result})
+
+        elif args.command == "drive-disconnect":
+            secret = Path(args.client_secret)
+            drive_token = Path(args.token)
+            drive_status = disconnect_drive_account(drive_token)
+            if args.youtube_token:
+                result = get_youtube_status(secret, Path(args.youtube_token), drive_token)
+            else:
+                result = drive_status
             emit_json({"type": "done", "data": result})
 
         elif args.command == "youtube-playlists":

@@ -15,14 +15,26 @@ from typing import Any
 
 import httplib2
 from google.auth import exceptions as auth_exceptions
+from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaInMemoryUpload, MediaIoBaseDownload
+
+DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata"
+DRIVE_SCOPES = [DRIVE_APPDATA_SCOPE]
 
 CONFIG_REMOTE_NAME = "config.json"
 SYNC_STATE_FILENAME = "sync_state.json"
 ASSET_DIRS = ("series_covers", "face_refs")
 REMOTE_SEP = "__"
+
+
+def has_drive_appdata_scope(creds: Any) -> bool:
+    """Retorna True se o token OAuth do Drive possui o escopo drive.appdata."""
+    scopes = getattr(creds, "scopes", None)
+    if not scopes:
+        return False
+    return DRIVE_APPDATA_SCOPE in set(scopes)
 
 
 def _now_epoch_ms() -> int:
@@ -303,11 +315,8 @@ def _parse_http_error(err: HttpError) -> tuple[int, str, str]:
     return status, reason, raw
 
 
-def _translate_drive_http_error(
-    err: HttpError,
-    is_brand_account: bool = False,
-) -> tuple[str, bool]:
-    """Retorna `(mensagem_ptbr, drive_needs_reconnect)` para um HttpError do Drive."""
+def _translate_drive_http_error(err: HttpError) -> tuple[str, bool]:
+    """Retorna `(mensagem_ptbr, drive_token_expired)` para um HttpError do Drive."""
     status, reason, raw = _parse_http_error(err)
     lower_raw = raw.lower()
     lower_reason = reason.lower()
@@ -326,15 +335,8 @@ def _translate_drive_http_error(
 
     if status == 401 or "insufficientpermissions" in lower_reason or "insufficientpermissions" in lower_raw:
         return (
-            "Reconecte sua Conta Google para autorizar o backup na pasta oculta do Google Drive.",
+            "Sessão do Google Drive expirada ou sem permissão. Clique em Conectar Google Drive.",
             True,
-        )
-
-    if status in (403, 404) and is_brand_account:
-        return (
-            "Esta sessão está vinculada a uma Conta de Marca (@pages.plusgoogle.com), que pode "
-            "não ter Google Drive próprio. O envio ao YouTube continua funcionando normalmente.",
-            False,
         )
 
     if status == 403 and ("quota" in lower_raw or "storage" in lower_raw):
@@ -353,7 +355,6 @@ def check_drive_access(creds: Any) -> dict[str, Any]:
     """Valida acesso à pasta oculta appDataFolder do Google Drive e obtém o e-mail da conta."""
     drive_email = ""
     drive_display_name = ""
-    is_brand_account = False
 
     try:
         drive = _build_drive_service(creds)
@@ -362,7 +363,6 @@ def check_drive_access(creds: Any) -> dict[str, Any]:
         if isinstance(user, dict):
             drive_email = str(user.get("emailAddress") or "").strip()
             drive_display_name = str(user.get("displayName") or "").strip()
-            is_brand_account = drive_email.lower().endswith("@pages.plusgoogle.com")
 
         drive.files().list(
             spaces="appDataFolder",
@@ -372,25 +372,23 @@ def check_drive_access(creds: Any) -> dict[str, Any]:
 
         return {
             "drive_connected": True,
-            "drive_needs_reconnect": False,
             "drive_email": drive_email,
             "drive_display_name": drive_display_name,
-            "is_brand_account": is_brand_account,
         }
     except HttpError as err:
-        msg, needs_reconnect = _translate_drive_http_error(err, is_brand_account=is_brand_account)
-        return {
+        msg, token_expired = _translate_drive_http_error(err)
+        result: dict[str, Any] = {
             "drive_connected": False,
-            "drive_needs_reconnect": needs_reconnect,
             "drive_email": drive_email,
             "drive_display_name": drive_display_name,
-            "is_brand_account": is_brand_account,
             "drive_error": msg,
         }
+        if token_expired:
+            result["drive_token_expired"] = True
+        return result
     except (auth_exceptions.TransportError, OSError, TimeoutError, httplib2.HttpLib2Error):
         return {
             "drive_connected": False,
-            "drive_needs_reconnect": False,
             "offline": True,
             "drive_error": (
                 "Sem conexão com a internet. O app continua funcionando normalmente com os dados locais."
@@ -399,9 +397,68 @@ def check_drive_access(creds: Any) -> dict[str, Any]:
     except Exception as exc:
         return {
             "drive_connected": False,
-            "drive_needs_reconnect": False,
             "drive_error": f"Falha ao validar Google Drive: {exc}",
         }
+
+
+def get_drive_status(client_secret_path: Path, drive_token_path: Path) -> dict[str, Any]:
+    """Valida a sessão independente do Google Drive (pasta oculta appDataFolder)."""
+    from ai_worker.youtube_upload import load_credentials_detailed
+
+    if not client_secret_path.is_file() or not drive_token_path.is_file():
+        return {"drive_connected": False}
+
+    creds, cred_meta = load_credentials_detailed(drive_token_path)
+    if not creds:
+        result: dict[str, Any] = {"drive_connected": False}
+        if cred_meta.get("token_expired"):
+            result["drive_token_expired"] = True
+        if cred_meta.get("offline"):
+            result["offline"] = True
+        if cred_meta.get("error"):
+            result["drive_error"] = cred_meta["error"]
+        return result
+
+    if not has_drive_appdata_scope(creds):
+        return {
+            "drive_connected": False,
+            "drive_token_expired": True,
+            "drive_error": (
+                "Token do Google Drive sem permissão drive.appdata. Clique em Conectar Google Drive."
+            ),
+        }
+
+    return check_drive_access(creds)
+
+
+def connect_drive_account(client_secret_path: Path, drive_token_path: Path) -> dict[str, Any]:
+    """Abre fluxo OAuth 2.0 exclusivo do Google Drive (`drive.appdata`)."""
+    from ai_worker.youtube_upload import validate_client_secret_file
+
+    validate_client_secret_file(client_secret_path)
+
+    flow = InstalledAppFlow.from_client_secrets_file(str(client_secret_path), DRIVE_SCOPES)
+    creds = flow.run_local_server(
+        port=0,
+        prompt="select_account consent",
+        access_type="offline",
+        open_browser=True,
+        success_message=(
+            "Google Drive conectado ao Creator Console! Voce ja pode fechar esta aba."
+        ),
+    )
+
+    drive_token_path.parent.mkdir(parents=True, exist_ok=True)
+    drive_token_path.write_text(creds.to_json(), encoding="utf-8")
+
+    return get_drive_status(client_secret_path, drive_token_path)
+
+
+def disconnect_drive_account(drive_token_path: Path) -> dict[str, Any]:
+    """Remove apenas o token OAuth do Google Drive, mantendo o YouTube conectado."""
+    if drive_token_path.exists():
+        drive_token_path.unlink(missing_ok=True)
+    return {"drive_connected": False}
 
 
 def _list_appdata_files(drive: Any) -> dict[str, dict[str, Any]]:
@@ -634,7 +691,7 @@ def sync_app_data(
     mode: str = "auto",
 ) -> dict[str, Any]:
     """Sincroniza config.json (incluindo gemini_api_key) e assets na pasta oculta do Drive."""
-    from ai_worker.youtube_upload import has_drive_appdata_scope, load_credentials_detailed
+    from ai_worker.youtube_upload import load_credentials_detailed
 
     if mode not in ("auto", "push", "pull"):
         raise ValueError(f"Modo de sincronização inválido: {mode}")
@@ -646,12 +703,12 @@ def sync_app_data(
     if not creds:
         raise RuntimeError(
             cred_meta.get("error")
-            or "Conecte sua Conta Google nas Configurações > Conta Google."
+            or "Conecte o Google Drive nas Configurações > Conta Google."
         )
 
     if not has_drive_appdata_scope(creds):
         raise RuntimeError(
-            "Reconecte sua Conta Google para autorizar o backup na pasta oculta do Google Drive."
+            "Conecte o Google Drive nas Configurações > Conta Google para autorizar o backup na nuvem."
         )
 
     app_data_dir.mkdir(parents=True, exist_ok=True)
@@ -660,7 +717,6 @@ def sync_app_data(
     last_synced_ts = int(sync_state.get("last_synced_updated_at_ms") or 0)
 
     drive_email = ""
-    is_brand_account = False
 
     try:
         drive = _build_drive_service(creds)
@@ -668,7 +724,6 @@ def sync_app_data(
         user = about.get("user") if isinstance(about, dict) else {}
         if isinstance(user, dict):
             drive_email = str(user.get("emailAddress") or "").strip()
-            is_brand_account = drive_email.lower().endswith("@pages.plusgoogle.com")
 
         remote_files = _list_appdata_files(drive)
         remote_config_meta = remote_files.get(CONFIG_REMOTE_NAME)
@@ -679,7 +734,7 @@ def sync_app_data(
             if isinstance(parsed_remote, dict):
                 remote_cfg = normalize_config_dict(parsed_remote)
     except HttpError as err:
-        msg, _ = _translate_drive_http_error(err, is_brand_account=is_brand_account)
+        msg, _ = _translate_drive_http_error(err)
         raise RuntimeError(msg) from err
     except (auth_exceptions.TransportError, OSError, TimeoutError, httplib2.HttpLib2Error) as err:
         raise RuntimeError(
