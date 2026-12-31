@@ -13,9 +13,9 @@ use config::{
     FaceExpression, SeriesProfile,
 };
 use media::{
-    episode_creator_dir, extract_frame_strip, extract_video_clip, extract_video_frame,
-    media_file_stem, no_window_command, prepare_audio_preview_clip, probe_media, MediaInfo,
-    StripFrame, VideoClipInfo,
+    delete_thumbnail_file, episode_thumbnail_dir, extract_video_frame, import_reference_image,
+    no_window_command, prepare_audio_preview_clip, probe_media, scan_episode_files,
+    EpisodeFilesScan, MediaInfo,
 };
 use serde_json::Value;
 use std::fs;
@@ -231,37 +231,42 @@ fn remove_face_expression_cmd(id: String) -> Result<AppData, String> {
 }
 
 #[tauri::command]
-fn extract_video_frame_cmd(media_path: String, timestamp_sec: f64) -> Result<String, String> {
-    let frame = extract_video_frame(&media_path, timestamp_sec)?;
-    Ok(frame.to_string_lossy().to_string())
-}
-
-#[tauri::command]
-async fn extract_video_clip_cmd(
-    media_path: String,
-    center_sec: f64,
-    half_window_sec: Option<f64>,
-) -> Result<VideoClipInfo, String> {
-    let half = half_window_sec.unwrap_or(5.0);
-    tauri::async_runtime::spawn_blocking(move || extract_video_clip(&media_path, center_sec, half))
-        .await
-        .map_err(|e| format!("Erro interno extraindo clipe: {e}"))?
-}
-
-#[tauri::command]
-async fn extract_frame_strip_cmd(
-    media_path: String,
-    center_sec: f64,
-    half_window_sec: Option<f64>,
-    fps: Option<f64>,
-) -> Result<Vec<StripFrame>, String> {
-    let half = half_window_sec.unwrap_or(5.0);
-    let rate = fps.unwrap_or(1.0);
+async fn extract_video_frame_cmd(media_path: String, timestamp_sec: f64) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        extract_frame_strip(&media_path, center_sec, half, rate)
+        let frame = extract_video_frame(&media_path, timestamp_sec)?;
+        Ok(frame.to_string_lossy().to_string())
     })
     .await
-    .map_err(|e| format!("Erro interno extraindo filmstrip: {e}"))?
+    .map_err(|e| format!("Erro interno extraindo frame: {e}"))?
+}
+
+#[tauri::command]
+fn import_thumbnail_reference_cmd(
+    media_path: String,
+    source_path: String,
+) -> Result<String, String> {
+    let dest = import_reference_image(&media_path, &source_path)?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn delete_thumbnail_file_cmd(media_path: String, file_path: String) -> Result<(), String> {
+    delete_thumbnail_file(&media_path, &file_path)
+}
+
+#[tauri::command]
+fn open_thumbnail_dir_cmd(media_path: String) -> Result<String, String> {
+    let dir = episode_thumbnail_dir(&media_path)?;
+    fs::create_dir_all(&dir).map_err(|e| format!("Erro ao criar pasta .creator/thumbnail: {e}"))?;
+    let dir_str = dir.to_string_lossy().to_string();
+    #[cfg(target_os = "windows")]
+    {
+        no_window_command("cmd")
+            .args(["/C", "start", "", &dir_str])
+            .spawn()
+            .map_err(|e| format!("Erro ao abrir pasta .creator/thumbnail: {e}"))?;
+    }
+    Ok(dir_str)
 }
 
 #[tauri::command]
@@ -275,24 +280,13 @@ fn copy_file_cmd(source: String, destination: String) -> Result<String, String> 
 }
 
 #[tauri::command]
-fn save_frame_bytes_cmd(
-    media_path: String,
-    timestamp_sec: f64,
-    bytes: Vec<u8>,
-) -> Result<String, String> {
-    let dir = episode_creator_dir(&media_path)?;
-    fs::create_dir_all(&dir).map_err(|e| format!("Erro ao criar pasta .creator: {e}"))?;
-
-    let stem = media_file_stem(&media_path);
-    let ts_cs = (timestamp_sec.max(0.0) * 100.0).round() as u64;
-    let out = dir.join(format!("{stem}_selected_{ts_cs:08}_thumbnail.jpg"));
-    fs::write(&out, bytes).map_err(|e| format!("Erro ao salvar frame capturado: {e}"))?;
-    Ok(out.to_string_lossy().to_string())
+fn probe_media_cmd(media_path: String) -> Result<MediaInfo, String> {
+    probe_media(&media_path)
 }
 
 #[tauri::command]
-fn probe_media_cmd(media_path: String) -> Result<MediaInfo, String> {
-    probe_media(&media_path)
+fn scan_episode_files_cmd(media_path: String) -> Result<EpisodeFilesScan, String> {
+    scan_episode_files(&media_path)
 }
 
 #[tauri::command]
@@ -464,14 +458,15 @@ pub fn run() {
             rename_face_expression_cmd,
             remove_face_expression_cmd,
             probe_media_cmd,
+            scan_episode_files_cmd,
             prepare_audio_preview_cmd,
             extract_video_frame_cmd,
-            extract_video_clip_cmd,
-            extract_frame_strip_cmd,
+            import_thumbnail_reference_cmd,
+            delete_thumbnail_file_cmd,
+            open_thumbnail_dir_cmd,
             save_text_file_cmd,
             read_text_file_cmd,
             copy_file_cmd,
-            save_frame_bytes_cmd,
             open_path_cmd,
             start_transcription_cmd,
             cancel_transcription_cmd,

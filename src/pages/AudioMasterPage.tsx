@@ -473,11 +473,19 @@ export function AudioMasterPage({
             <span>Faixa 1 atualizada no vídeo!</span>
           </div>
           <p className="text-[11px] text-zinc-300 leading-relaxed">
-            Original — Mic: <strong>{audioResult.mic_measured_lufs} LUFS</strong>
-            {audioResult.game_measured_lufs && (
-              <> · Jogo: <strong>{audioResult.game_measured_lufs} LUFS</strong></>
-            )}{" "}
-            → Padronizado em <strong>{preset.voice_lufs} LUFS</strong> (Faixas 2 e 3 originais preservadas).
+            {audioResult.mic_measured_lufs ? (
+              <>
+                Original — Mic: <strong>{audioResult.mic_measured_lufs} LUFS</strong>
+                {audioResult.game_measured_lufs && (
+                  <> · Jogo: <strong>{audioResult.game_measured_lufs} LUFS</strong></>
+                )}{" "}
+                → Padronizado em <strong>{preset.voice_lufs} LUFS</strong> (Faixas 2 e 3 originais preservadas).
+              </>
+            ) : (
+              <>
+                Faixa 1 já padronizada em <strong>{preset.voice_lufs} LUFS</strong> (detectado no vídeo; Faixas 2 e 3 originais preservadas).
+              </>
+            )}
           </p>
           <div className="flex flex-wrap gap-2">
             <button

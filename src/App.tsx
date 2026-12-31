@@ -13,11 +13,12 @@ import {
 } from "lucide-react";
 import {
   api,
-  defaultEpisodeStatePath,
   defaultSeoTextPath,
-  defaultTranscriptPath,
+  formatSeoText,
   formatTimestamp,
+  parseSeoText,
   parseTranscriptText,
+  scannedFramesToExtracted,
 } from "./lib/tauri";
 import { AudioMasterPage } from "./pages/AudioMasterPage";
 import { SeriesPage } from "./pages/SeriesPage";
@@ -28,10 +29,8 @@ import { YoutubeSeoPage } from "./pages/YoutubeSeoPage";
 import type {
   AppData,
   AudioMasterResult,
-  EpisodeProjectState,
   ExtractedFrame,
   MediaInfo,
-  StripFrame,
   TabId,
   ThumbnailResult,
   TranscriptSegment,
@@ -52,7 +51,6 @@ export default function App() {
   const [segments, setSegments] = useState<TranscriptSegment[]>([]);
   const [seoResult, setSeoResult] = useState<YoutubeSeoResult | null>(null);
   const [extractedFrames, setExtractedFrames] = useState<ExtractedFrame[]>([]);
-  const [stripFrames, setStripFrames] = useState<StripFrame[]>([]);
   const [thumbnails, setThumbnails] = useState<ThumbnailResult[]>([]);
   const [audioResult, setAudioResult] = useState<AudioMasterResult | null>(null);
   const [transcribeBusy, setTranscribeBusy] = useState(false);
@@ -110,48 +108,6 @@ export default function App() {
 
   const anyBusy = transcribeBusy || audioBusy;
 
-  // Persiste automaticamente todo o estado do episódio atual ao lado do vídeo (.json)
-  useEffect(() => {
-    if (!mediaInfo || transcribeBusy) return;
-    const statePath = defaultEpisodeStatePath(mediaInfo.path);
-    const payload: EpisodeProjectState = {
-      version: 1,
-      media_path: mediaInfo.path,
-      series_id: selectedSeriesId || undefined,
-      episode_number: episodeNumber ?? undefined,
-      segments,
-      seo_result: seoResult,
-      extracted_frames: extractedFrames,
-      strip_frames: stripFrames,
-      thumbnails,
-      audio_result: audioResult,
-    };
-    // Só salva se houver algum trabalho realizado ou série vinculada
-    if (
-      segments.length > 0 ||
-      seoResult !== null ||
-      extractedFrames.length > 0 ||
-      stripFrames.length > 0 ||
-      thumbnails.length > 0 ||
-      audioResult !== null
-    ) {
-      api.saveTextFile(statePath, JSON.stringify(payload, null, 2)).catch(() => {
-        // silencioso se falhar escrita temporária
-      });
-    }
-  }, [
-    mediaInfo,
-    selectedSeriesId,
-    episodeNumber,
-    segments,
-    seoResult,
-    extractedFrames,
-    stripFrames,
-    thumbnails,
-    audioResult,
-    transcribeBusy,
-  ]);
-
   const handleSelectGlobalVideo = async () => {
     if (anyBusy) return;
     const filePath = await api.pickVideoFile();
@@ -159,49 +115,77 @@ export default function App() {
     setLoadingMedia(true);
     setMediaError(null);
     try {
-      const info = await api.probeMedia(filePath);
+      const [info, scan] = await Promise.all([
+        api.probeMedia(filePath),
+        api.scanEpisodeFiles(filePath),
+      ]);
 
       let loadedSegments: TranscriptSegment[] = [];
       let loadedSeo: YoutubeSeoResult | null = null;
       let loadedFrames: ExtractedFrame[] = [];
-      let loadedStrip: StripFrame[] = [];
       let loadedThumbs: ThumbnailResult[] = [];
       let loadedAudio: AudioMasterResult | null = null;
       let loadedEpisodeNumber: number | null = null;
 
-      try {
-        const rawState = await api.readTextFile(defaultEpisodeStatePath(filePath));
-        const parsedState = JSON.parse(rawState) as Partial<EpisodeProjectState>;
-        if (Array.isArray(parsedState.segments)) loadedSegments = parsedState.segments;
-        if (parsedState.seo_result) loadedSeo = parsedState.seo_result;
-        if (Array.isArray(parsedState.extracted_frames)) loadedFrames = parsedState.extracted_frames;
-        if (Array.isArray(parsedState.strip_frames)) loadedStrip = parsedState.strip_frames;
-        if (Array.isArray(parsedState.thumbnails)) loadedThumbs = parsedState.thumbnails;
-        if (parsedState.audio_result) loadedAudio = parsedState.audio_result;
-        if (parsedState.series_id && appData?.series.some((s) => s.id === parsedState.series_id)) {
-          setSelectedSeriesId(parsedState.series_id);
-        }
-        if (typeof parsedState.episode_number === "number" && parsedState.episode_number >= 1) {
-          loadedEpisodeNumber = parsedState.episode_number;
-        }
-      } catch {
-        // Sem arquivo de estado ainda
-      }
-
-      if (loadedSegments.length === 0) {
+      if (scan.transcript_path) {
         try {
-          const existingText = await api.readTextFile(defaultTranscriptPath(filePath));
+          const existingText = await api.readTextFile(scan.transcript_path);
           const parsed = parseTranscriptText(existingText);
           if (parsed.length > 0) loadedSegments = parsed;
         } catch {
-          // Sem transcrição salva ainda
+          // Sem transcrição legível
         }
+      }
+
+      if (scan.seo_path) {
+        try {
+          const seoText = await api.readTextFile(scan.seo_path);
+          const parsedSeo = parseSeoText(seoText);
+          if (parsedSeo) {
+            loadedSeo = parsedSeo.seo;
+            if (
+              parsedSeo.series_id &&
+              appData?.series.some((s) => s.id === parsedSeo.series_id)
+            ) {
+              setSelectedSeriesId(parsedSeo.series_id);
+            }
+            if (
+              typeof parsedSeo.episode_number === "number" &&
+              parsedSeo.episode_number >= 1
+            ) {
+              loadedEpisodeNumber = parsedSeo.episode_number;
+            }
+          }
+        } catch {
+          // Sem SEO legível
+        }
+      }
+
+      if (scan.reference_frames.length > 0) {
+        loadedFrames = scannedFramesToExtracted(scan.reference_frames);
+      }
+
+      if (scan.thumbnails.length > 0) {
+        loadedThumbs = scan.thumbnails.map((t) => ({
+          path: t.path,
+          width: t.width,
+          height: t.height,
+          size_bytes: t.size_bytes,
+          model: "",
+        }));
+      }
+
+      if (info.tracks[0]?.title?.toLowerCase().includes("final master")) {
+        loadedAudio = {
+          output_path: filePath,
+          mic_measured_lufs: "",
+          game_measured_lufs: null,
+        };
       }
 
       setSegments(loadedSegments);
       setSeoResult(loadedSeo);
       setExtractedFrames(loadedFrames);
-      setStripFrames(loadedStrip);
       setThumbnails(loadedThumbs);
       setAudioResult(loadedAudio);
       setEpisodeNumber(loadedEpisodeNumber);
@@ -227,7 +211,6 @@ export default function App() {
     setSegments([]);
     setSeoResult(null);
     setExtractedFrames([]);
-    setStripFrames([]);
     setThumbnails([]);
     setAudioResult(null);
     setEpisodeNumber(null);
@@ -489,13 +472,11 @@ export default function App() {
                 onSeoResult={(res) => {
                   setSeoResult(res);
                   if (mediaInfo) {
-                    const seoDoc = [
-                      "=== TÍTULOS ===",
-                      ...res.titles.map((t, i) => `${i + 1}. ${t}`),
-                      "",
-                      "=== DESCRIÇÃO ===",
-                      res.description,
-                    ].join("\n");
+                    const seoDoc = formatSeoText(res, {
+                      seriesId: selectedSeriesId || undefined,
+                      seriesName: activeSeries?.game_name,
+                      episodeNumber: activeSeries ? episodeNumber : null,
+                    });
                     api.saveTextFile(defaultSeoTextPath(mediaInfo.path), seoDoc).catch(() => {});
                   }
                 }}
@@ -512,8 +493,6 @@ export default function App() {
                     seoResult={seoResult}
                     frames={extractedFrames}
                     onFramesChange={setExtractedFrames}
-                    stripFrames={stripFrames}
-                    onStripFramesChange={setStripFrames}
                     thumbnails={thumbnails}
                     onThumbnailsChange={setThumbnails}
                   />

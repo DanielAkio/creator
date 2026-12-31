@@ -254,24 +254,20 @@ pub fn episode_creator_dir(media_path: &str) -> Result<PathBuf, String> {
     Ok(parent.join(".creator"))
 }
 
-pub fn media_file_stem(media_path: &str) -> String {
-    Path::new(media_path)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("video")
-        .to_string()
+pub fn episode_thumbnail_dir(media_path: &str) -> Result<PathBuf, String> {
+    Ok(episode_creator_dir(media_path)?.join("thumbnail"))
 }
 
 fn persistent_frames_dir(media_path: &str) -> Result<PathBuf, String> {
-    let dir = episode_creator_dir(media_path)?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Erro ao criar pasta .creator: {e}"))?;
+    let dir = episode_thumbnail_dir(media_path)?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Erro ao criar pasta .creator/thumbnail: {e}"))?;
     Ok(dir)
 }
 
-fn frame_file_for_timestamp(creator_dir: &Path, stem: &str, timestamp_sec: f64) -> PathBuf {
+fn frame_file_for_timestamp(thumbnail_dir: &Path, timestamp_sec: f64) -> PathBuf {
     let ts_cs = (timestamp_sec.max(0.0) * 100.0).round() as u64;
-    creator_dir.join(format!("{stem}_frame_{ts_cs:08}_thumbnail.jpg"))
+    thumbnail_dir.join(format!("frame_{ts_cs:08}.jpg"))
 }
 
 pub fn extract_video_frame(media_path: &str, timestamp_sec: f64) -> Result<PathBuf, String> {
@@ -280,9 +276,8 @@ pub fn extract_video_frame(media_path: &str, timestamp_sec: f64) -> Result<PathB
         return Err(format!("Arquivo de vídeo não encontrado: {media_path}"));
     }
 
-    let creator_dir = persistent_frames_dir(media_path)?;
-    let stem = media_file_stem(media_path);
-    let frame_path = frame_file_for_timestamp(&creator_dir, &stem, timestamp_sec);
+    let thumb_dir = persistent_frames_dir(media_path)?;
+    let frame_path = frame_file_for_timestamp(&thumb_dir, timestamp_sec);
     if frame_path.is_file() {
         return Ok(frame_path);
     }
@@ -315,196 +310,320 @@ pub fn extract_video_frame(media_path: &str, timestamp_sec: f64) -> Result<PathB
     Ok(frame_path)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StripFrame {
-    pub path: String,
-    pub timestamp_sec: f64,
-}
-
-/// Extrai rapidamente uma tira (filmstrip) de frames HD (1280px) persistidos ao lado do vídeo,
-/// reutilizando automaticamente frames já extraídos anteriormente.
-pub fn extract_frame_strip(
-    media_path: &str,
-    center_sec: f64,
-    half_window_sec: f64,
-    fps: f64,
-) -> Result<Vec<StripFrame>, String> {
-    let path = Path::new(media_path);
-    if !path.is_file() {
-        return Err(format!("Arquivo de vídeo não encontrado: {media_path}"));
+/// Copia uma imagem de referência (print manual) para dentro de `.creator/thumbnail/`.
+pub fn import_reference_image(media_path: &str, source_path: &str) -> Result<PathBuf, String> {
+    let src = Path::new(source_path);
+    if !src.is_file() {
+        return Err(format!("Imagem não encontrada: {source_path}"));
     }
 
-    let half = half_window_sec.clamp(1.0, 15.0);
-    let rate = fps.clamp(0.5, 4.0);
-    let start_sec = ((center_sec - half).max(0.0) * 100.0).round() / 100.0;
-    let duration_sec = half * 2.0;
-    let step = 1.0 / rate;
-    let expected_count = (duration_sec * rate).round() as usize;
-
-    let frames_dir = persistent_frames_dir(media_path)?;
-    let stem = media_file_stem(media_path);
-
-    // Verifica se todos os frames esperados já estão persistidos em disco (cache hit instantâneo!)
-    let expected_slots: Vec<(f64, PathBuf)> = (0..expected_count)
-        .map(|idx| {
-            let ts = ((start_sec + idx as f64 * step) * 100.0).round() / 100.0;
-            let p = frame_file_for_timestamp(&frames_dir, &stem, ts);
-            (ts, p)
-        })
-        .collect();
-
-    if !expected_slots.is_empty() && expected_slots.iter().all(|(_, p)| p.is_file()) {
-        return Ok(expected_slots
-            .into_iter()
-            .map(|(ts, p)| StripFrame {
-                path: p.to_string_lossy().to_string(),
-                timestamp_sec: ts,
-            })
-            .collect());
-    }
-
-    let temp_dir = std::env::temp_dir()
-        .join("creator_console_strips")
-        .join(uuid::Uuid::new_v4().to_string());
-    std::fs::create_dir_all(&temp_dir)
-        .map_err(|e| format!("Erro ao criar pasta temp de filmstrip: {e}"))?;
-
-    let pattern = temp_dir.join("f_%03d.jpg");
-    let start_str = format!("{:.2}", start_sec);
-    let dur_str = format!("{:.2}", duration_sec);
-    let vf = format!("fps={rate},scale=1280:-2");
-
-    let output = no_window_command("ffmpeg")
-        .args([
-            "-y",
-            "-v",
-            "error",
-            "-ss",
-            &start_str,
-            "-t",
-            &dur_str,
-            "-i",
-            media_path,
-            "-map",
-            "0:v:0",
-            "-an",
-            "-sn",
-            "-dn",
-            "-vf",
-            &vf,
-            "-q:v",
-            "2",
-            pattern.to_str().ok_or("Caminho de filmstrip inválido")?,
-        ])
-        .output()
-        .map_err(|e| format!("Erro ao extrair frames com FFmpeg: {e}"))?;
-
-    if !output.status.success() {
-        let _ = std::fs::remove_dir_all(&temp_dir);
-        let err = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("FFmpeg falhou ao gerar filmstrip: {}", err.trim()));
-    }
-
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&temp_dir)
-        .map_err(|e| format!("Erro listando frames: {e}"))?
-        .filter_map(|e| e.ok().map(|x| x.path()))
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jpg"))
-        .collect();
-    files.sort();
-
-    let mut result = Vec::with_capacity(files.len());
-    for (idx, src) in files.into_iter().enumerate() {
-        let ts = ((start_sec + idx as f64 * step) * 100.0).round() / 100.0;
-        let dest = frame_file_for_timestamp(&frames_dir, &stem, ts);
-        if !dest.is_file() {
-            if std::fs::rename(&src, &dest).is_err() {
-                let _ = std::fs::copy(&src, &dest);
-            }
+    let thumb_dir = persistent_frames_dir(media_path)?;
+    if let (Some(src_parent), Ok(dir_canon)) = (
+        src.parent().and_then(|p| p.canonicalize().ok()),
+        thumb_dir.canonicalize(),
+    ) {
+        if src_parent == dir_canon {
+            return Ok(src.to_path_buf());
         }
-        result.push(StripFrame {
-            path: dest.to_string_lossy().to_string(),
-            timestamp_sec: ts,
-        });
     }
 
-    let _ = std::fs::remove_dir_all(&temp_dir);
-    Ok(result)
+    let orig_name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("print.png");
+
+    let base_name = if orig_name.to_lowercase().starts_with("thumbnail_") {
+        format!("print_{orig_name}")
+    } else {
+        orig_name.to_string()
+    };
+
+    let base_path = Path::new(&base_name);
+    let stem = base_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("print");
+    let ext = base_path.extension().and_then(|e| e.to_str());
+
+    let mut dest = thumb_dir.join(&base_name);
+    let mut counter: u32 = 2;
+    while dest.exists() {
+        let candidate = match ext {
+            Some(e) if !e.is_empty() => format!("{stem}_{counter}.{e}"),
+            _ => format!("{stem}_{counter}"),
+        };
+        dest = thumb_dir.join(candidate);
+        counter += 1;
+    }
+
+    std::fs::copy(src, &dest)
+        .map_err(|e| format!("Erro ao copiar imagem para .creator/thumbnail: {e}"))?;
+    Ok(dest)
+}
+
+/// Remove com segurança um arquivo filho direto dentro de `.creator/thumbnail/`.
+pub fn delete_thumbnail_file(media_path: &str, file_path: &str) -> Result<(), String> {
+    let thumb_dir = episode_thumbnail_dir(media_path)?;
+    let dir_canon = thumb_dir
+        .canonicalize()
+        .map_err(|_| "Pasta .creator/thumbnail não encontrada.".to_string())?;
+    let target_canon = Path::new(file_path)
+        .canonicalize()
+        .map_err(|e| format!("Arquivo não encontrado: {e}"))?;
+
+    if !target_canon.is_file() || target_canon.parent() != Some(dir_canon.as_path()) {
+        return Err("Só é permitido remover arquivos dentro da pasta .creator/thumbnail.".into());
+    }
+
+    std::fs::remove_file(&target_canon)
+        .map_err(|e| format!("Erro ao remover arquivo: {e}"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VideoClipInfo {
+pub struct ScannedFrame {
     pub path: String,
-    pub start_sec: f64,
-    pub duration_sec: f64,
+    pub name: String,
+    pub timestamp_sec: Option<f64>,
 }
 
-/// Extrai um trecho leve de vídeo (padrão -5s a +5s = 10s) otimizado para scrubbing suave no player HTML5.
-pub fn extract_video_clip(
-    media_path: &str,
-    center_sec: f64,
-    half_window_sec: f64,
-) -> Result<VideoClipInfo, String> {
-    let path = Path::new(media_path);
-    if !path.is_file() {
-        return Err(format!("Arquivo de vídeo não encontrado: {media_path}"));
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScannedThumbnail {
+    pub path: String,
+    pub index: u32,
+    pub width: u32,
+    pub height: u32,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EpisodeFilesScan {
+    pub transcript_path: Option<String>,
+    pub seo_path: Option<String>,
+    pub reference_frames: Vec<ScannedFrame>,
+    pub thumbnails: Vec<ScannedThumbnail>,
+}
+
+fn is_supported_image_ext(lower_name: &str) -> bool {
+    lower_name.ends_with(".jpg")
+        || lower_name.ends_with(".jpeg")
+        || lower_name.ends_with(".png")
+        || lower_name.ends_with(".webp")
+}
+
+/// Detecta automaticamente os arquivos já gerados para este vídeo dentro de `.creator/` e `.creator/thumbnail/`.
+pub fn scan_episode_files(media_path: &str) -> Result<EpisodeFilesScan, String> {
+    let dir = episode_creator_dir(media_path)?;
+    if !dir.is_dir() {
+        return Ok(EpisodeFilesScan::default());
     }
 
-    let half = half_window_sec.clamp(2.0, 15.0);
-    let start_sec = (center_sec - half).max(0.0);
-    let duration_sec = half * 2.0;
+    let transcript_candidate = dir.join("transcricao.txt");
+    let transcript_path = transcript_candidate
+        .is_file()
+        .then(|| transcript_candidate.to_string_lossy().to_string());
 
-    let temp_dir = std::env::temp_dir().join("creator_console_clips");
-    std::fs::create_dir_all(&temp_dir).map_err(|e| format!("Erro ao criar pasta de clipes: {e}"))?;
-    let clip_path = temp_dir.join(format!("clip_{}_{}.mp4", start_sec as u64, uuid::Uuid::new_v4()));
+    let seo_candidate = dir.join("seo.txt");
+    let seo_path = seo_candidate
+        .is_file()
+        .then(|| seo_candidate.to_string_lossy().to_string());
 
-    let start_str = format!("{:.2}", start_sec);
-    let dur_str = format!("{:.2}", duration_sec);
+    let mut thumbnails: Vec<ScannedThumbnail> = Vec::new();
+    let mut frames_with_mtime: Vec<(std::time::SystemTime, ScannedFrame)> = Vec::new();
 
-    let output = no_window_command("ffmpeg")
-        .args([
-            "-y",
-            "-v",
-            "error",
-            "-ss",
-            &start_str,
-            "-t",
-            &dur_str,
-            "-i",
-            media_path,
-            "-map",
-            "0:v:0",
-            "-an",
-            "-sn",
-            "-dn",
-            "-vf",
-            "scale=480:-2,fps=15",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-tune",
-            "zerolatency",
-            "-crf",
-            "32",
-            "-g",
-            "5",
-            "-pix_fmt",
-            "yuv420p",
-            "-movflags",
-            "+faststart",
-            clip_path.to_str().ok_or("Caminho de clipe inválido")?,
-        ])
-        .output()
-        .map_err(|e| format!("Erro ao extrair trecho de vídeo: {e}"))?;
+    let thumb_dir = dir.join("thumbnail");
+    if thumb_dir.is_dir() {
+        let entries = std::fs::read_dir(&thumb_dir)
+            .map_err(|e| format!("Erro ao listar pasta .creator/thumbnail: {e}"))?;
 
-    if !output.status.success() || !clip_path.is_file() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("FFmpeg falhou ao extrair clipe em {start_str}s: {}", err.trim()));
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let lower = name.to_lowercase();
+
+            if !is_supported_image_ext(&lower) {
+                continue;
+            }
+
+            // Thumbnails geradas: thumbnail_{index}.(jpg|jpeg|png)
+            if let Some(rest) = name.strip_prefix("thumbnail_") {
+                let ext_len = if lower.ends_with(".jpg") || lower.ends_with(".png") {
+                    Some(4)
+                } else if lower.ends_with(".jpeg") {
+                    Some(5)
+                } else {
+                    None
+                };
+                if let Some(len) = ext_len {
+                    let idx_str = &rest[..rest.len().saturating_sub(len)];
+                    if let Ok(index) = idx_str.parse::<u32>() {
+                        if index > 0 {
+                            let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                            thumbnails.push(ScannedThumbnail {
+                                path: path.to_string_lossy().to_string(),
+                                index,
+                                width: 1280,
+                                height: 720,
+                                size_bytes,
+                            });
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // Demais imagens em .creator/thumbnail/ são frames/prints de referência
+            let timestamp_sec = if lower.starts_with("frame_") && lower.ends_with(".jpg") {
+                let ts_str = &lower["frame_".len()..lower.len().saturating_sub(".jpg".len())];
+                ts_str.parse::<u64>().ok().map(|ts_cs| ts_cs as f64 / 100.0)
+            } else {
+                None
+            };
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+
+            frames_with_mtime.push((
+                modified,
+                ScannedFrame {
+                    path: path.to_string_lossy().to_string(),
+                    name: name.to_string(),
+                    timestamp_sec,
+                },
+            ));
+        }
     }
 
-    Ok(VideoClipInfo {
-        path: clip_path.to_string_lossy().to_string(),
-        start_sec,
-        duration_sec,
+    thumbnails.sort_by(|a, b| b.index.cmp(&a.index));
+    frames_with_mtime.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+
+    Ok(EpisodeFilesScan {
+        transcript_path,
+        seo_path,
+        reference_frames: frames_with_mtime.into_iter().map(|(_, f)| f).collect(),
+        thumbnails,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_episode_files_returns_empty_when_creator_dir_missing() {
+        let tmp = std::env::temp_dir().join(format!("cc_scan_empty_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let video = tmp.join("ep1.mkv");
+
+        let scan = scan_episode_files(video.to_str().unwrap()).unwrap();
+        assert!(scan.transcript_path.is_none());
+        assert!(scan.seo_path.is_none());
+        assert!(scan.reference_frames.is_empty());
+        assert!(scan.thumbnails.is_empty());
+        assert!(!tmp.join(".creator").exists(), "Não deve criar pasta .creator durante leitura");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn scan_episode_files_detects_multiple_frames_and_thumbnails_in_subdir() {
+        let tmp = std::env::temp_dir().join(format!("cc_scan_test_{}", uuid::Uuid::new_v4()));
+        let creator = tmp.join(".creator");
+        let thumb_dir = creator.join("thumbnail");
+        std::fs::create_dir_all(&thumb_dir).unwrap();
+        let video = tmp.join("ep1.mkv");
+
+        // Arquivos na raiz de .creator
+        std::fs::write(creator.join("transcricao.txt"), "[00:00:01] Oi").unwrap();
+        std::fs::write(creator.join("seo.txt"), "=== TÍTULOS ===").unwrap();
+
+        // Arquivos dentro de .creator/thumbnail
+        std::fs::write(thumb_dir.join("thumbnail_1.jpg"), vec![0u8; 100]).unwrap();
+        std::fs::write(thumb_dir.join("thumbnail_3.jpg"), vec![0u8; 250]).unwrap();
+        std::fs::write(thumb_dir.join("frame_00117290.jpg"), vec![0u8; 32]).unwrap();
+        std::fs::write(thumb_dir.join("screenshot_obs.png"), vec![0u8; 64]).unwrap();
+
+        // Arquivos não relacionados que devem ser ignorados
+        std::fs::write(thumb_dir.join("notas.txt"), "ignorar").unwrap();
+        std::fs::write(creator.join("solto.jpg"), vec![0u8; 10]).unwrap();
+        std::fs::write(thumb_dir.join("thumbnail_abc.jpg"), vec![0u8; 10]).unwrap();
+
+        let scan = scan_episode_files(video.to_str().unwrap()).unwrap();
+        assert!(scan.transcript_path.as_deref().unwrap().ends_with("transcricao.txt"));
+        assert!(scan.seo_path.as_deref().unwrap().ends_with("seo.txt"));
+
+        let indices: Vec<u32> = scan.thumbnails.iter().map(|t| t.index).collect();
+        assert_eq!(indices, vec![3, 1]);
+        assert_eq!(scan.thumbnails[0].size_bytes, 250);
+
+        let frame_names: Vec<&str> = scan.reference_frames.iter().map(|f| f.name.as_str()).collect();
+        assert!(frame_names.contains(&"frame_00117290.jpg"));
+        assert!(frame_names.contains(&"screenshot_obs.png"));
+        assert!(frame_names.contains(&"thumbnail_abc.jpg"));
+        assert_eq!(frame_names.len(), 3);
+
+        let extracted = scan
+            .reference_frames
+            .iter()
+            .find(|f| f.name == "frame_00117290.jpg")
+            .unwrap();
+        assert!((extracted.timestamp_sec.unwrap() - 1172.90).abs() < 0.001);
+
+        let manual = scan
+            .reference_frames
+            .iter()
+            .find(|f| f.name == "screenshot_obs.png")
+            .unwrap();
+        assert!(manual.timestamp_sec.is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn import_and_delete_reference_image_safety() {
+        let tmp = std::env::temp_dir().join(format!("cc_import_test_{}", uuid::Uuid::new_v4()));
+        let outside = tmp.join("externo");
+        std::fs::create_dir_all(&outside).unwrap();
+        let video = tmp.join("ep1.mkv");
+        let video_str = video.to_str().unwrap();
+
+        // 1. Cópia normal
+        let src1 = outside.join("boss.png");
+        std::fs::write(&src1, b"img1").unwrap();
+        let imp1 = import_reference_image(video_str, src1.to_str().unwrap()).unwrap();
+        assert_eq!(imp1.file_name().unwrap().to_str().unwrap(), "boss.png");
+        assert!(imp1.is_file());
+
+        // 2. Colisão de nome -> sufixo _2
+        let imp2 = import_reference_image(video_str, src1.to_str().unwrap()).unwrap();
+        assert_eq!(imp2.file_name().unwrap().to_str().unwrap(), "boss_2.png");
+
+        // 3. No-op quando já está dentro de .creator/thumbnail
+        let imp_same = import_reference_image(video_str, imp1.to_str().unwrap()).unwrap();
+        assert_eq!(imp_same.canonicalize().unwrap(), imp1.canonicalize().unwrap());
+
+        // 4. Prefixo thumbnail_ recebe print_ para não conflitar com geradas
+        let src_thumb = outside.join("thumbnail_1.png");
+        std::fs::write(&src_thumb, b"img2").unwrap();
+        let imp_thumb = import_reference_image(video_str, src_thumb.to_str().unwrap()).unwrap();
+        assert_eq!(imp_thumb.file_name().unwrap().to_str().unwrap(), "print_thumbnail_1.png");
+
+        // 5. Excluir dentro da pasta funciona
+        delete_thumbnail_file(video_str, imp2.to_str().unwrap()).unwrap();
+        assert!(!imp2.exists());
+
+        // 6. Excluir fora da pasta é rejeitado
+        let err = delete_thumbnail_file(video_str, src1.to_str().unwrap()).unwrap_err();
+        assert!(err.contains(".creator/thumbnail"));
+        assert!(src1.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

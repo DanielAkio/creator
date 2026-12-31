@@ -390,11 +390,28 @@ def test_thumbnail_prompt_and_youtube_export(tmp_path: Path) -> None:
     assert "perfil 3/4" in prompt
     assert "NUNCA olhando para a câmera" in prompt
     assert "olhando diretamente para a câmera" not in prompt
+    assert "Caso tenha monstro" in prompt
+    assert "Caso tenha paisagem" in prompt
+    assert "Caso tenha algum objeto" in prompt
+    assert "NÃO INVENTE MONSTROS" in prompt
+    assert "cena/inimigo" not in prompt
+    assert "destacar ainda mais os inimigos" not in prompt
     assert "ZERO TEXTO" in prompt
     assert "ZERO INTERFACE DE JOGO" in prompt
     assert "ZERO MÃOS OU ARMAS" in prompt
     assert "chocado" in prompt
     assert "Iluminação roxa e laranja" in prompt
+
+    prompt_no_frame = build_thumbnail_prompt(
+        game_name="Queen's Domain",
+        episode_number=5,
+        thumb_text="",
+        expression="surpreso",
+        has_face_refs=True,
+        has_game_frame=False,
+    )
+    assert "principal monstro" not in prompt_no_frame
+    assert "NÃO INVENTE MONSTROS" in prompt_no_frame
 
     # Cria imagem 2000x1125 e valida redimensionamento exato para 1280x720 (< 2MB) + selo Opção C
     img = Image.new("RGB", (2000, 1125), color=(45, 20, 80))

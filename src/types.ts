@@ -135,22 +135,25 @@ export interface ExtractedFrame {
   expression?: string;
 }
 
-export interface StripFrame {
+export interface ScannedFrame {
   path: string;
-  timestamp_sec: number;
+  name: string;
+  timestamp_sec?: number | null;
 }
 
-export interface EpisodeProjectState {
-  version: number;
-  media_path: string;
-  series_id?: string;
-  episode_number?: number;
-  segments: TranscriptSegment[];
-  seo_result: YoutubeSeoResult | null;
-  extracted_frames?: ExtractedFrame[];
-  strip_frames?: StripFrame[];
-  thumbnails: ThumbnailResult[];
-  audio_result: AudioMasterResult | null;
+export interface ScannedThumbnail {
+  path: string;
+  index: number;
+  width: number;
+  height: number;
+  size_bytes: number;
+}
+
+export interface EpisodeFilesScan {
+  transcript_path?: string | null;
+  seo_path?: string | null;
+  reference_frames: ScannedFrame[];
+  thumbnails: ScannedThumbnail[];
 }
 
 export type TabId = "episode" | "settings";

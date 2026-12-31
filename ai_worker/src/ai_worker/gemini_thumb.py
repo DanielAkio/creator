@@ -53,29 +53,39 @@ def build_thumbnail_prompt(
     lines = [
         "Crie uma fotografia/arte cinematográfica minimalista em 16:9 para thumbnail de YouTube de gameplay.",
         "",
-        "### Composição Minimalista Obrigatória (EXATAMENTE apenas 3 elementos visuais na arte)",
+        "### Composição Minimalista Obrigatória (Fiel ao Contexto do Print do Jogo)",
     ]
 
     if has_face_refs:
         lines.append(
-            f"1. **Rosto do Criador na parte ESQUERDA (Ângulo Perfil 3/4 Olhando para a Cena)**: Use as primeiras imagens de referência do rosto do criador para preservar EXATAMENTE seus traços faciais reais, cabelo, barba e identidade com qualidade fotográfica hiper-realista, com a expressão facial: **{expression or 'surpreso'}**. **POSE E ÂNGULO OBRIGATÓRIOS**: Posicione-o no lado ESQUERDO em **ângulo perfil 3/4 virado para a DIREITA** (rosto e ombros girados ~35°–45° em direção ao centro-direita da imagem, reagindo à cena/inimigo — **NUNCA de frente 100% frontal e NUNCA olhando para a câmera**), com rosto e ombros limpos (sem brilho artificial excessivo) e iluminação natural integrada à cena. **OLHOS 100% ALINHADOS E NATURAIS (NUNCA vesgo/estrábico): ambas as pupilas perfeitamente paralelas e focadas juntas na cena/inimigo à direita.** **PROIBIDO adicionar acessórios (óculos, headset, fones, chapéus, bonés, joias) ou mãos/braços perto do rosto.**"
+            f"1. **Rosto do Criador na parte ESQUERDA (Ângulo Perfil 3/4 Olhando para a Cena)**: Use as primeiras imagens de referência do rosto do criador para preservar EXATAMENTE seus traços faciais reais, cabelo, barba e identidade com qualidade fotográfica hiper-realista, com a expressão facial: **{expression or 'surpreso'}**. **POSE E ÂNGULO OBRIGATÓRIOS**: Posicione-o no lado ESQUERDO em **ângulo perfil 3/4 virado para a DIREITA** (rosto e ombros girados ~35°–45° em direção ao centro-direita da imagem, reagindo à cena — **NUNCA de frente 100% frontal e NUNCA olhando para a câmera**), com rosto e ombros limpos (sem brilho artificial excessivo) e iluminação natural integrada à cena. **OLHOS 100% ALINHADOS E NATURAIS (NUNCA vesgo/estrábico): ambas as pupilas perfeitamente paralelas e focadas juntas na cena à direita.** **PROIBIDO adicionar acessórios (óculos, headset, fones, chapéus, bonés, joias) ou mãos/braços perto do rosto.**"
         )
     if has_game_frame:
         lines.append(
-            "2. **Inimigo / Chefe / Objeto em Destaque (centro-direita) — PRESERVE AO MÁXIMO OS TRAÇOS ORIGINAIS**: Mantenha FIELMENTE o design, silhueta, rosto, armadura, armas, proporções e estilo visual característico dos inimigos/monstros presentes no frame do jogo fornecido (NÃO redesenhe nem substitua por outro monstro genérico), AO MESMO TEMPO em que dá forte destaque cinematográfico com foco nítido, contraste rico e iluminação dramática de recorte (rim light)."
+            "2. **Foco Principal Guiado pelo Contexto do Print (centro-direita) — PRESERVE AO MÁXIMO OS TRAÇOS ORIGINAIS**: Analise o print/frame do jogo fornecido para obter o contexto real da cena e aplique o destaque de acordo com o que realmente existe nele:"
         )
         lines.append(
-            "3. **Background Cinematográfico 100% LIMPO**: Use o cenário do frame do jogo fornecido com cores ricas e profundidade de campo cinematográfica."
+            "   - **Caso tenha monstro, inimigo ou chefe no print**: destaque esse monstro/inimigo no centro-direita, mantendo FIELMENTE seu design, silhueta, rosto, armadura, armas, proporções e estilo visual característico (NÃO redesenhe nem substitua por outro monstro genérico), com foco nítido, contraste rico e iluminação dramática de recorte (rim light)."
+        )
+        lines.append(
+            "   - **Caso tenha paisagem ou cenário (sem monstro)**: dê o destaque cinematográfico à própria paisagem/cenário, valorizando atmosfera, iluminação dramática, composição e profundidade — **NÃO adicione nem invente nenhum monstro ou inimigo**."
+        )
+        lines.append(
+            "   - **Caso tenha algum objeto ou elemento específico (item, estrutura, portal, NPC, construção, mecanismo, etc.)**: dê destaque cinematográfico fiel a esse objeto/elemento específico no centro-direita, preservando sua aparência original do print com foco nítido e iluminação dramática — **NÃO adicione monstros nem elementos inexistentes**."
+        )
+        lines.append(
+            "3. **Background Cinematográfico 100% LIMPO**: Use o cenário real do print/frame do jogo fornecido com cores ricas e iluminação cinematográfica — aplicando leve profundidade de campo apenas quando houver um elemento em destaque para separar do fundo, ou mantendo nitidez ampla quando o foco for a própria paisagem."
         )
     else:
         lines.append(
-            f"2. **Monstro / Objeto em Destaque + Background 100% LIMPO**: Crie um cenário cinematográfico inspirado em **{game_name}** com o principal monstro/elemento em destaque no centro-direita."
+            f"2. **Cena / Elemento em Destaque + Background 100% LIMPO**: Crie um cenário cinematográfico fiel à atmosfera de **{game_name}** destacando uma paisagem marcante ou elemento característico do próprio jogo no centro-direita — sem inventar monstros ou criaturas genéricas caso não faça parte do contexto pedido."
         )
 
     lines.extend(
         [
             "",
             "### PROIBIÇÕES ABSOLUTAS (NÃO PODE APARECER NA IMAGEM)",
+            "- **NÃO INVENTE MONSTROS OU ELEMENTOS INEXISTENTES**: Se o print do jogo não possuir monstro, chefe ou inimigo, NÃO adicione, crie ou insira nenhum monstro, criatura ou inimigo na thumbnail. Respeite 100% o contexto real do print.",
             "- **ZERO TEXTO**: NÃO coloque nenhuma letra, palavra, título, número, '#1', logo ou marca d'água em nenhum lugar da imagem (o aplicativo adicionará o selo oficial '#01' no canto superior direito depois).",
             "- **ZERO INTERFACE DE JOGO (HUD)**: Remova 100% das barras de vida/mana/stamina (topo esquerdo), barra de vida e nome de chefe (parte inferior), inventário, ícones e janela de webcam/facecam.",
             "- **ZERO MÃOS OU ARMAS EM PRIMEIRA PESSOA**: Remova completamente as mãos, braços, espadas, facas ou armas do jogador em primeiro plano (cantos inferiores).",
