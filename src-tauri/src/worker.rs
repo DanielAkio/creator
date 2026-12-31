@@ -31,6 +31,11 @@ impl Default for YoutubeUploadState {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct DriveSyncState {
+    pub lock: Arc<Mutex<()>>,
+}
+
 pub fn resolve_python_exe() -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
 
@@ -364,6 +369,33 @@ pub fn run_youtube_disconnect(client_secret: &Path, token: &Path) -> Result<Valu
 
 pub fn run_youtube_playlists(client_secret: &Path, token: &Path) -> Result<Value, String> {
     run_youtube_simple_cmd("youtube-playlists", client_secret, token)
+}
+
+pub fn run_drive_sync(
+    client_secret: &Path,
+    token: &Path,
+    app_data_dir: &Path,
+    mode: &str,
+) -> Result<Value, String> {
+    let python = resolve_python_exe()?;
+    let output = no_window_command(python.to_str().ok_or("Caminho Python inválido")?)
+        .args([
+            "-m",
+            "ai_worker.main",
+            "drive-sync",
+            "--client-secret",
+            client_secret.to_str().ok_or("Caminho client_secret inválido")?,
+            "--token",
+            token.to_str().ok_or("Caminho token inválido")?,
+            "--app-data-dir",
+            app_data_dir.to_str().ok_or("Caminho app_data_dir inválido")?,
+            "--mode",
+            mode,
+        ])
+        .output()
+        .map_err(|e| format!("Erro executando drive-sync: {e}"))?;
+
+    parse_worker_single_result(&output.stdout, &output.stderr)
 }
 
 pub fn run_youtube_create_playlist(

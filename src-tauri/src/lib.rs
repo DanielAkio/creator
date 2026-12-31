@@ -9,8 +9,10 @@ use audio_master::{
 };
 
 use config::{
-    face_refs_dir, load_app_data, save_app_data, series_covers_dir, youtube_client_secret_path,
-    youtube_token_path, AppData, AppSettings, FaceExpression, SeriesProfile,
+    app_data_dir, ensure_portable_config_on_disk, face_refs_dir, load_app_data,
+    remove_unused_cover_file, save_app_data, series_covers_dir, sync_state_path,
+    youtube_client_secret_path, youtube_token_path, AppData, AppSettings, FaceExpression,
+    SeriesProfile,
 };
 use media::{
     delete_thumbnail_file, episode_thumbnail_dir, extract_video_frame, import_reference_image,
@@ -22,12 +24,13 @@ use std::fs;
 use std::path::Path;
 use tauri::{AppHandle, State};
 use worker::{
-    cancel_active_worker, cancel_youtube_upload, run_gemini_seo, run_gemini_thumbnail,
-    run_generate_series_info, run_test_gemini, run_transcription_job, run_youtube_connect,
-    run_youtube_create_playlist, run_youtube_disconnect, run_youtube_estimate_episode,
-    run_youtube_playlists, run_youtube_status, run_youtube_upload_job,
-    CreateYoutubePlaylistRequest, EstimateYoutubeEpisodeRequest, SeoRequest, ThumbnailRequest,
-    TranscribeRequest, WorkerState, YoutubeUploadRequest, YoutubeUploadState,
+    cancel_active_worker, cancel_youtube_upload, run_drive_sync, run_gemini_seo,
+    run_gemini_thumbnail, run_generate_series_info, run_test_gemini, run_transcription_job,
+    run_youtube_connect, run_youtube_create_playlist, run_youtube_disconnect,
+    run_youtube_estimate_episode, run_youtube_playlists, run_youtube_status,
+    run_youtube_upload_job, CreateYoutubePlaylistRequest, DriveSyncState,
+    EstimateYoutubeEpisodeRequest, SeoRequest, ThumbnailRequest, TranscribeRequest, WorkerState,
+    YoutubeUploadRequest, YoutubeUploadState,
 };
 
 #[tauri::command]
@@ -39,14 +42,18 @@ fn get_app_data() -> Result<AppData, String> {
 fn save_settings(settings: AppSettings) -> Result<AppData, String> {
     let mut data = load_app_data()?;
     data.settings = settings;
-    save_app_data(&data)?;
+    save_app_data(&mut data)?;
     Ok(data)
 }
 
 #[tauri::command]
 fn upsert_series(profile: SeriesProfile) -> Result<AppData, String> {
     let mut data = load_app_data()?;
+    let mut old_cover_to_check: Option<String> = None;
     if let Some(existing) = data.series.iter_mut().find(|s| s.id == profile.id) {
+        if existing.cover_path != profile.cover_path && !existing.cover_path.trim().is_empty() {
+            old_cover_to_check = Some(existing.cover_path.clone());
+        }
         *existing = profile;
     } else {
         let mut p = profile;
@@ -55,15 +62,27 @@ fn upsert_series(profile: SeriesProfile) -> Result<AppData, String> {
         }
         data.series.push(p);
     }
-    save_app_data(&data)?;
+    save_app_data(&mut data)?;
+    if let Some(old_cover) = old_cover_to_check {
+        remove_unused_cover_file(&old_cover, &data.series);
+    }
     Ok(data)
 }
 
 #[tauri::command]
 fn delete_series(id: String) -> Result<AppData, String> {
     let mut data = load_app_data()?;
+    let removed_covers: Vec<String> = data
+        .series
+        .iter()
+        .filter(|s| s.id == id && !s.cover_path.trim().is_empty())
+        .map(|s| s.cover_path.clone())
+        .collect();
     data.series.retain(|s| s.id != id);
-    save_app_data(&data)?;
+    save_app_data(&mut data)?;
+    for old_cover in removed_covers {
+        remove_unused_cover_file(&old_cover, &data.series);
+    }
     Ok(data)
 }
 
@@ -165,7 +184,7 @@ fn add_face_ref_cmd(source_path: String) -> Result<AppData, String> {
 
     let mut data = load_app_data()?;
     data.face_refs.push(dest.to_string_lossy().to_string());
-    save_app_data(&data)?;
+    save_app_data(&mut data)?;
     Ok(data)
 }
 
@@ -174,7 +193,7 @@ fn remove_face_ref_cmd(path: String) -> Result<AppData, String> {
     let mut data = load_app_data()?;
     data.face_refs.retain(|p| p != &path);
     let _ = fs::remove_file(&path);
-    save_app_data(&data)?;
+    save_app_data(&mut data)?;
     Ok(data)
 }
 
@@ -204,7 +223,7 @@ fn add_face_expression_cmd(label: String, source_path: String) -> Result<AppData
         label: clean_label.to_string(),
         path: dest.to_string_lossy().to_string(),
     });
-    save_app_data(&data)?;
+    save_app_data(&mut data)?;
     Ok(data)
 }
 
@@ -218,7 +237,7 @@ fn rename_face_expression_cmd(id: String, label: String) -> Result<AppData, Stri
     if let Some(item) = data.face_expressions.iter_mut().find(|e| e.id == id) {
         item.label = clean_label.to_string();
     }
-    save_app_data(&data)?;
+    save_app_data(&mut data)?;
     Ok(data)
 }
 
@@ -229,7 +248,7 @@ fn remove_face_expression_cmd(id: String) -> Result<AppData, String> {
         let removed = data.face_expressions.remove(pos);
         let _ = fs::remove_file(&removed.path);
     }
-    save_app_data(&data)?;
+    save_app_data(&mut data)?;
     Ok(data)
 }
 
@@ -487,15 +506,21 @@ async fn import_youtube_client_secret_cmd(source_path: String) -> Result<Value, 
 fn remove_youtube_client_secret_cmd() -> Result<Value, String> {
     let secret = youtube_client_secret_path()?;
     let token = youtube_token_path()?;
+    let sync_state = sync_state_path()?;
     if secret.exists() {
         let _ = fs::remove_file(&secret);
     }
     if token.exists() {
         let _ = fs::remove_file(&token);
     }
+    if sync_state.exists() {
+        let _ = fs::remove_file(&sync_state);
+    }
     Ok(serde_json::json!({
         "has_client_secret": false,
-        "connected": false
+        "connected": false,
+        "drive_connected": false,
+        "drive_needs_reconnect": false
     }))
 }
 
@@ -521,9 +546,60 @@ async fn connect_youtube_cmd() -> Result<Value, String> {
 async fn disconnect_youtube_cmd() -> Result<Value, String> {
     let secret = youtube_client_secret_path()?;
     let token = youtube_token_path()?;
-    tauri::async_runtime::spawn_blocking(move || run_youtube_disconnect(&secret, &token))
-        .await
-        .map_err(|e| format!("Erro interno desconectando YouTube: {e}"))?
+    let sync_state = sync_state_path()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = run_youtube_disconnect(&secret, &token)?;
+        if sync_state.exists() {
+            let _ = fs::remove_file(&sync_state);
+        }
+        Ok(res)
+    })
+    .await
+    .map_err(|e| format!("Erro interno desconectando YouTube: {e}"))?
+}
+
+#[tauri::command]
+async fn sync_google_drive_cmd(
+    state: State<'_, DriveSyncState>,
+    mode: Option<String>,
+) -> Result<Value, String> {
+    let sync_mode = match mode.as_deref().unwrap_or("auto") {
+        "push" => "push",
+        "pull" => "pull",
+        _ => "auto",
+    }
+    .to_string();
+    let sync_lock = state.lock.clone();
+    let secret = youtube_client_secret_path()?;
+    let token = youtube_token_path()?;
+    let app_dir = app_data_dir()?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = sync_lock
+            .lock()
+            .map_err(|_| "Erro interno ao bloquear sincronização.".to_string())?;
+        ensure_portable_config_on_disk()?;
+        let sync_result = run_drive_sync(&secret, &token, &app_dir, &sync_mode)?;
+        let app_data = load_app_data()?;
+        Ok(serde_json::json!({
+            "sync": sync_result,
+            "app_data": app_data
+        }))
+    })
+    .await
+    .map_err(|e| format!("Erro interno na sincronização do Google Drive: {e}"))?
+}
+
+#[tauri::command]
+fn get_drive_sync_state_cmd() -> Result<Value, String> {
+    let path = sync_state_path()?;
+    if !path.exists() {
+        return Ok(Value::Null);
+    }
+    let content =
+        fs::read_to_string(&path).map_err(|e| format!("Erro ao ler sync_state.json: {e}"))?;
+    let parsed: Value = serde_json::from_str(&content).unwrap_or(Value::Null);
+    Ok(parsed)
 }
 
 #[tauri::command]
@@ -586,6 +662,7 @@ pub fn run() {
         .manage(WorkerState::default())
         .manage(AudioMasterState::default())
         .manage(YoutubeUploadState::default())
+        .manage(DriveSyncState::default())
         .invoke_handler(tauri::generate_handler![
             get_app_data,
             save_settings,
@@ -627,6 +704,8 @@ pub fn run() {
             estimate_youtube_episode_cmd,
             start_youtube_upload_cmd,
             cancel_youtube_upload_cmd,
+            sync_google_drive_cmd,
+            get_drive_sync_state_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao executar Creator Console");
