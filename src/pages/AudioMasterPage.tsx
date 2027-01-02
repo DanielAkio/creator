@@ -76,6 +76,8 @@ export function AudioMasterPage({
 
   const mediaInfoRef = useRef<MediaInfo | null>(mediaInfo);
   mediaInfoRef.current = mediaInfo;
+  const processingRef = useRef(processing);
+  processingRef.current = processing;
   const lastAutoTokenRef = useRef(0);
 
   useEffect(() => {
@@ -84,20 +86,19 @@ export function AudioMasterPage({
 
   useEffect(() => {
     if (mediaInfo) {
+      if (processingRef.current) return;
       const hasGame = mediaInfo.tracks.some((t) => t.track_number === settings.default_game_track);
       const hasMic = mediaInfo.tracks.some((t) => t.track_number === settings.default_mic_track);
       setGameTrack(hasGame ? settings.default_game_track : 0);
       setMicTrack(hasMic ? settings.default_mic_track : mediaInfo.tracks[0]?.track_number ?? 1);
       setPreviewPair(null);
       setError(null);
-      if (!processing) {
-        setProgress(audioResult ? 1 : 0);
-        setStatus(
-          audioResult
-            ? `Faixa 1 atualizada (${preset.voice_lufs} LUFS).`
-            : `Pronto para masterizar a Faixa 1 (${preset.voice_lufs} LUFS).`
-        );
-      }
+      setProgress(audioResult ? 1 : 0);
+      setStatus(
+        audioResult
+          ? `Faixa 1 atualizada (${preset.voice_lufs} LUFS).`
+          : `Pronto para masterizar a Faixa 1 (${preset.voice_lufs} LUFS).`
+      );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mediaInfo, settings.default_game_track, settings.default_mic_track, audioResult]);
@@ -146,9 +147,10 @@ export function AudioMasterPage({
 
   const runMaster = async (gameOverride?: number, micOverride?: number) => {
     const currentMedia = mediaInfoRef.current;
-    if (!currentMedia || processing) return;
+    if (!currentMedia || processingRef.current) return;
     const gTrack = gameOverride ?? gameTrack;
     const mTrack = micOverride ?? micTrack;
+    processingRef.current = true;
     setProcessing(true);
     setProgress(0.05);
     setError(null);
@@ -172,6 +174,7 @@ export function AudioMasterPage({
       }
       setProgress(0);
     } finally {
+      processingRef.current = false;
       setProcessing(false);
     }
   };
@@ -183,7 +186,7 @@ export function AudioMasterPage({
       return;
     }
     if (autoStartToken === lastAutoTokenRef.current) return;
-    if (!mediaInfo || processing) return;
+    if (!mediaInfo || processingRef.current) return;
     lastAutoTokenRef.current = autoStartToken;
     const hasGame = mediaInfo.tracks.some((t) => t.track_number === settings.default_game_track);
     const hasMic = mediaInfo.tracks.some((t) => t.track_number === settings.default_mic_track);

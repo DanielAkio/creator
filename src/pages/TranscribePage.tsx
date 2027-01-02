@@ -31,8 +31,6 @@ interface Props {
   onSegmentsChange: (segs: TranscriptSegment[]) => void;
   onBusyChange?: (busy: boolean) => void;
   autoStartToken?: number;
-  onWavExtracted?: (mediaPath: string) => void;
-  onWavExtractAborted?: (mediaPath: string) => void;
 }
 
 export function TranscribePage({
@@ -44,8 +42,6 @@ export function TranscribePage({
   onSegmentsChange,
   onBusyChange,
   autoStartToken = 0,
-  onWavExtracted,
-  onWavExtractAborted,
 }: Props) {
   const [selectedTrack, setSelectedTrack] = useState<number>(settings.default_mic_track || 3);
   const [vadFilter, setVadFilter] = useState(true);
@@ -65,13 +61,10 @@ export function TranscribePage({
   segmentsRef.current = segments;
   const mediaInfoRef = useRef<MediaInfo | null>(mediaInfo);
   mediaInfoRef.current = mediaInfo;
+  const isRunningRef = useRef(isRunning);
+  isRunningRef.current = isRunning;
   const transcribeStartedAtRef = useRef<number | null>(null);
-  const wavNotifiedRef = useRef(false);
   const lastAutoTokenRef = useRef(0);
-  const onWavExtractedRef = useRef(onWavExtracted);
-  onWavExtractedRef.current = onWavExtracted;
-  const onWavExtractAbortedRef = useRef(onWavExtractAborted);
-  onWavExtractAbortedRef.current = onWavExtractAborted;
 
   const activeSeries = series.find((s) => s.id === selectedSeriesId) ?? null;
 
@@ -81,6 +74,7 @@ export function TranscribePage({
 
   useEffect(() => {
     if (mediaInfo && mediaInfo.tracks.length > 0) {
+      if (isRunningRef.current) return;
       const preferred = mediaInfo.tracks.find(
         (t) => t.track_number === settings.default_mic_track
       );
@@ -107,12 +101,6 @@ export function TranscribePage({
       .onTranscribeEvent((ev) => {
         if (cancelled) return;
         if (ev.type === "status" && ev.message) {
-          // Assim que sai da extração FFmpeg e entra no Python/Qwen3-ASR, o .mkv está livre
-          if (!ev.message.startsWith("Extraindo faixa") && !wavNotifiedRef.current) {
-            wavNotifiedRef.current = true;
-            const currentPath = mediaInfoRef.current?.path;
-            if (currentPath) onWavExtractedRef.current?.(currentPath);
-          }
           if (ev.message.startsWith("Transcrevendo")) {
             transcribeStartedAtRef.current = Date.now();
           }
@@ -130,11 +118,6 @@ export function TranscribePage({
             });
           }
         } else if (ev.type === "progress" && typeof ev.ratio === "number") {
-          if (!wavNotifiedRef.current) {
-            wavNotifiedRef.current = true;
-            const currentPath = mediaInfoRef.current?.path;
-            if (currentPath) onWavExtractedRef.current?.(currentPath);
-          }
           setProgress(ev.ratio);
           if (transcribeStartedAtRef.current === null) {
             transcribeStartedAtRef.current = Date.now();
@@ -153,6 +136,7 @@ export function TranscribePage({
             );
           }
         } else if (ev.type === "done" && ev.data) {
+          isRunningRef.current = false;
           setIsRunning(false);
           setProgress(1);
           segmentsRef.current = ev.data.segments;
@@ -177,18 +161,12 @@ export function TranscribePage({
             setStatus(`Concluído (${devLabel}) · ${ev.data.segments.length} trechos.`);
           }
         } else if (ev.type === "cancelled") {
+          isRunningRef.current = false;
           setIsRunning(false);
-          if (!wavNotifiedRef.current) {
-            const currentPath = mediaInfoRef.current?.path;
-            if (currentPath) onWavExtractAbortedRef.current?.(currentPath);
-          }
           setStatus("Transcrição cancelada.");
         } else if (ev.type === "error") {
+          isRunningRef.current = false;
           setIsRunning(false);
-          if (!wavNotifiedRef.current) {
-            const currentPath = mediaInfoRef.current?.path;
-            if (currentPath) onWavExtractAbortedRef.current?.(currentPath);
-          }
           setStatus(`Erro: ${ev.message || "Falha na transcrição"}`);
         }
       })
@@ -207,11 +185,11 @@ export function TranscribePage({
 
   const startTranscription = async (trackOverride?: number) => {
     const currentMedia = mediaInfoRef.current;
-    if (!currentMedia || isRunning) return;
+    if (!currentMedia || isRunningRef.current) return;
     const trackToUse = trackOverride ?? selectedTrack;
+    isRunningRef.current = true;
     segmentsRef.current = [];
     transcribeStartedAtRef.current = null;
-    wavNotifiedRef.current = false;
     onSegmentsChange([]);
     setProgress(0.02);
     setSavedPath(null);
@@ -225,11 +203,9 @@ export function TranscribePage({
         prompt: activeSeries?.context_prompt ?? "",
       });
     } catch (err) {
+      isRunningRef.current = false;
       setIsRunning(false);
       setProgress(0);
-      if (!wavNotifiedRef.current) {
-        onWavExtractAbortedRef.current?.(currentMedia.path);
-      }
       setStatus(`Erro ao iniciar: ${String(err)}`);
     }
   };
@@ -241,7 +217,7 @@ export function TranscribePage({
       return;
     }
     if (autoStartToken === lastAutoTokenRef.current) return;
-    if (!mediaInfo || isRunning) return;
+    if (!mediaInfo || isRunningRef.current) return;
     lastAutoTokenRef.current = autoStartToken;
     const preferred = mediaInfo.tracks.find(
       (t) => t.track_number === settings.default_mic_track

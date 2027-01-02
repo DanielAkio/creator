@@ -77,7 +77,6 @@ export default function App() {
   const [autoTranscribeToken, setAutoTranscribeToken] = useState(0);
   const [autoAudioToken, setAutoAudioToken] = useState(0);
   const tokenCounterRef = useRef(0);
-  const pendingAutoAudioPathRef = useRef<string | null>(null);
   const [requestedMomentIdx, setRequestedMomentIdx] = useState<number | null>(null);
 
   // Modais globais
@@ -274,24 +273,9 @@ export default function App() {
     : null;
 
   const triggerPendingProcessing = useCallback(
-    (targetPath: string, needsTranscribe: boolean, needsAudio: boolean) => {
-      if (needsTranscribe && needsAudio) {
-        pendingAutoAudioPathRef.current = targetPath;
-        setAutoTranscribeToken(++tokenCounterRef.current);
-        setAutoAudioToken(0);
-      } else if (needsTranscribe) {
-        pendingAutoAudioPathRef.current = null;
-        setAutoTranscribeToken(++tokenCounterRef.current);
-        setAutoAudioToken(0);
-      } else if (needsAudio) {
-        pendingAutoAudioPathRef.current = null;
-        setAutoTranscribeToken(0);
-        setAutoAudioToken(++tokenCounterRef.current);
-      } else {
-        pendingAutoAudioPathRef.current = null;
-        setAutoTranscribeToken(0);
-        setAutoAudioToken(0);
-      }
+    (needsTranscribe: boolean, needsAudio: boolean) => {
+      setAutoTranscribeToken(needsTranscribe ? ++tokenCounterRef.current : 0);
+      setAutoAudioToken(needsAudio ? ++tokenCounterRef.current : 0);
     },
     []
   );
@@ -314,9 +298,9 @@ export default function App() {
 
       if (needsTranscribe || needsAudio) {
         setActiveStep("process");
-        triggerPendingProcessing(prepared.mediaInfo.path, needsTranscribe, needsAudio);
+        triggerPendingProcessing(needsTranscribe, needsAudio);
       } else {
-        triggerPendingProcessing(prepared.mediaInfo.path, false, false);
+        triggerPendingProcessing(false, false);
         setActiveStep(
           !prepared.seoResult
             ? "seo"
@@ -329,19 +313,6 @@ export default function App() {
     [triggerPendingProcessing]
   );
 
-  const handleWavExtracted = useCallback((extractedMediaPath: string) => {
-    if (pendingAutoAudioPathRef.current === extractedMediaPath) {
-      pendingAutoAudioPathRef.current = null;
-      setAutoAudioToken(++tokenCounterRef.current);
-    }
-  }, []);
-
-  const handleWavExtractAborted = useCallback((abortedMediaPath: string) => {
-    if (pendingAutoAudioPathRef.current === abortedMediaPath) {
-      pendingAutoAudioPathRef.current = null;
-    }
-  }, []);
-
   const handleBackToStart = () => {
     if (anyBusy) return;
     setMediaInfo(null);
@@ -353,7 +324,6 @@ export default function App() {
     setYoutubeResult(null);
     setEpisodeNumber(null);
     setRequestedMomentIdx(null);
-    pendingAutoAudioPathRef.current = null;
     setAutoTranscribeToken(0);
     setAutoAudioToken(0);
     setActiveStep("process");
@@ -657,8 +627,7 @@ export default function App() {
               <div>
                 <h2 className="text-base font-bold text-white">Processamento do Vídeo</h2>
                 <p className="text-xs text-zinc-400">
-                  Transcrição e masterização de áudio rodam em paralelo seguro (a masterização
-                  inicia logo após extrair o áudio).
+                  Transcrição e masterização de áudio rodam juntas em paralelo automaticamente.
                 </p>
               </div>
 
@@ -666,9 +635,7 @@ export default function App() {
                 {(!transcribeDone || !audioDone) && !anyBusy && (
                   <button
                     type="button"
-                    onClick={() =>
-                      triggerPendingProcessing(mediaInfo.path, !transcribeDone, !audioDone)
-                    }
+                    onClick={() => triggerPendingProcessing(!transcribeDone, !audioDone)}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-700/70 bg-emerald-600/20 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-600/30"
                   >
                     <Play className="h-3.5 w-3.5" />
@@ -701,8 +668,6 @@ export default function App() {
                 onSegmentsChange={setSegments}
                 onBusyChange={setTranscribeBusy}
                 autoStartToken={autoTranscribeToken}
-                onWavExtracted={handleWavExtracted}
-                onWavExtractAborted={handleWavExtractAborted}
               />
 
               <AudioMasterPage
