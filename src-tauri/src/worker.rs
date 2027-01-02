@@ -1,7 +1,9 @@
-use crate::media::{extract_wav_for_transcription, no_window_command, system32_command};
+use crate::media::{
+    extract_wav_for_transcription, no_window_command, system32_command, MediaFileLocks,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -79,6 +81,7 @@ pub struct TranscribeRequest {
 pub fn run_transcription_job(
     app: AppHandle,
     state_pid: Arc<Mutex<Option<u32>>>,
+    media_locks: MediaFileLocks,
     req: TranscribeRequest,
 ) -> Result<(), String> {
     let python = resolve_python_exe()?;
@@ -95,7 +98,11 @@ pub fn run_transcription_job(
     std::fs::create_dir_all(&temp_dir).map_err(|e| format!("Erro ao criar temp dir: {e}"))?;
     let wav_path = temp_dir.join("audio.wav");
 
-    if let Err(e) = extract_wav_for_transcription(&req.media_path, req.track_number, &wav_path) {
+    let extract_res = {
+        let _read_guard = media_locks.acquire_read(&req.media_path);
+        extract_wav_for_transcription(&req.media_path, req.track_number, &wav_path)
+    };
+    if let Err(e) = extract_res {
         let _ = std::fs::remove_dir_all(&temp_dir);
         let _ = app.emit(
             "transcribe-event",
@@ -103,6 +110,14 @@ pub fn run_transcription_job(
         );
         return Err(e);
     }
+
+    let _ = app.emit(
+        "transcribe-event",
+        serde_json::json!({
+            "type": "status",
+            "message": "Áudio extraído. Iniciando modelo de transcrição..."
+        }),
+    );
 
     let mut child = no_window_command(python.to_str().ok_or("Caminho Python inválido")?)
         .args([
@@ -128,6 +143,14 @@ pub fn run_transcription_job(
         *guard = Some(child.id());
     }
 
+    let stderr_handle = child.stderr.take().map(|mut err_pipe| {
+        std::thread::spawn(move || {
+            let mut buf = String::new();
+            let _ = err_pipe.read_to_string(&mut buf);
+            buf
+        })
+    });
+
     let stdout = child.stdout.take().ok_or("stdout indisponível")?;
     let reader = BufReader::new(stdout);
     let mut saw_done_or_error = false;
@@ -151,6 +174,7 @@ pub fn run_transcription_job(
     if let Ok(mut guard) = state_pid.lock() {
         *guard = None;
     }
+    let _ = stderr_handle.and_then(|h| h.join().ok());
     let _ = std::fs::remove_dir_all(&temp_dir);
 
     if !status.success() && !saw_done_or_error {

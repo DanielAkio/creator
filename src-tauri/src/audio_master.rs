@@ -1,4 +1,4 @@
-use crate::media::{no_window_command, probe_media, system32_command};
+use crate::media::{no_window_command, probe_media, system32_command, MediaFileLocks};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -557,6 +557,7 @@ fn build_final_filter_complex(
 pub fn run_audio_master(
     app: Option<&AppHandle>,
     state: Option<&AudioMasterState>,
+    media_locks: Option<&MediaFileLocks>,
     req: &AudioMasterRequest,
 ) -> Result<AudioMasterResult, String> {
     if let Some(st) = state {
@@ -808,6 +809,28 @@ pub fn run_audio_master(
         return Err(format!("FFmpeg falhou ao gerar vídeo final: {}", stderr.trim()));
     }
 
+    let _write_guard = if let Some(locks) = media_locks {
+        match locks.acquire_write(
+            &req.media_path,
+            Some(|| {
+                emit(
+                    0.99,
+                    "Aguardando término da extração de áudio para atualizar o vídeo...",
+                );
+            }),
+            || state.map(|s| s.is_cancelled()).unwrap_or(false),
+            CANCELLED_MSG,
+        ) {
+            Ok(g) => Some(g),
+            Err(err) => {
+                let _ = std::fs::remove_file(&temp_out);
+                return Err(err);
+            }
+        }
+    } else {
+        None
+    };
+
     // Troca atômica e segura: move original para backup, move novo para original, apaga backup
     if let Err(e) = std::fs::rename(in_path, &backup_old) {
         let _ = std::fs::remove_file(&temp_out);
@@ -823,6 +846,7 @@ pub fn run_audio_master(
     }
 
     let _ = std::fs::remove_file(&backup_old);
+    drop(_write_guard);
 
     emit(1.0, "Vídeo atualizado! Faixa 1 agora contém o áudio masterizado (-14 LUFS).");
 
@@ -990,6 +1014,7 @@ mod tests {
         let res = run_audio_master(
             None,
             None,
+            Some(&MediaFileLocks::default()),
             &AudioMasterRequest {
                 media_path: src_mkv.to_string_lossy().to_string(),
                 game_track: 2,

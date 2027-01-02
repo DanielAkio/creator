@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -67,6 +70,144 @@ struct FfprobeStream {
     channels: Option<u32>,
     sample_rate: Option<String>,
     tags: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+#[derive(Default)]
+struct MediaLockEntry {
+    readers: usize,
+    writer_active: bool,
+}
+
+fn normalize_media_lock_key(media_path: &str) -> String {
+    let raw = Path::new(media_path)
+        .canonicalize()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| media_path.to_string());
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let normalized = stripped.replace('/', r"\");
+    #[cfg(target_os = "windows")]
+    {
+        normalized.to_ascii_lowercase()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        normalized
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct MediaFileLocks {
+    inner: Arc<(Mutex<HashMap<String, MediaLockEntry>>, Condvar)>,
+}
+
+pub struct MediaReadGuard {
+    locks: MediaFileLocks,
+    key: String,
+}
+
+impl Drop for MediaReadGuard {
+    fn drop(&mut self) {
+        let (mutex, cvar) = &*self.locks.inner;
+        let mut map = mutex.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = map.get_mut(&self.key) {
+            entry.readers = entry.readers.saturating_sub(1);
+            if entry.readers == 0 && !entry.writer_active {
+                map.remove(&self.key);
+            }
+        }
+        cvar.notify_all();
+    }
+}
+
+pub struct MediaWriteGuard {
+    locks: MediaFileLocks,
+    key: String,
+}
+
+impl Drop for MediaWriteGuard {
+    fn drop(&mut self) {
+        let (mutex, cvar) = &*self.locks.inner;
+        let mut map = mutex.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = map.get_mut(&self.key) {
+            entry.writer_active = false;
+            if entry.readers == 0 {
+                map.remove(&self.key);
+            }
+        }
+        cvar.notify_all();
+    }
+}
+
+impl MediaFileLocks {
+    pub fn acquire_read(&self, media_path: &str) -> MediaReadGuard {
+        let key = normalize_media_lock_key(media_path);
+        let (mutex, cvar) = &*self.inner;
+        let mut map = mutex.lock().unwrap_or_else(|e| e.into_inner());
+        while map.get(&key).map(|e| e.writer_active).unwrap_or(false) {
+            map = cvar.wait(map).unwrap_or_else(|e| e.into_inner());
+        }
+        map.entry(key.clone()).or_default().readers += 1;
+        MediaReadGuard {
+            locks: self.clone(),
+            key,
+        }
+    }
+
+    pub fn acquire_write<F>(
+        &self,
+        media_path: &str,
+        mut on_waiting: Option<F>,
+        is_cancelled: impl Fn() -> bool,
+        cancel_msg: &str,
+    ) -> Result<MediaWriteGuard, String>
+    where
+        F: FnMut(),
+    {
+        let key = normalize_media_lock_key(media_path);
+        let (mutex, cvar) = &*self.inner;
+        let mut map = mutex.lock().unwrap_or_else(|e| e.into_inner());
+
+        while map.get(&key).map(|e| e.writer_active).unwrap_or(false) {
+            if is_cancelled() {
+                return Err(cancel_msg.to_string());
+            }
+            let (next_map, _) = cvar
+                .wait_timeout(map, Duration::from_millis(100))
+                .unwrap_or_else(|e| e.into_inner());
+            map = next_map;
+        }
+
+        map.entry(key.clone()).or_default().writer_active = true;
+        let mut notified = false;
+
+        while map.get(&key).map(|e| e.readers > 0).unwrap_or(false) {
+            if !notified {
+                if let Some(cb) = on_waiting.as_mut() {
+                    cb();
+                }
+                notified = true;
+            }
+            if is_cancelled() {
+                if let Some(entry) = map.get_mut(&key) {
+                    entry.writer_active = false;
+                    if entry.readers == 0 {
+                        map.remove(&key);
+                    }
+                }
+                cvar.notify_all();
+                return Err(cancel_msg.to_string());
+            }
+            let (next_map, _) = cvar
+                .wait_timeout(map, Duration::from_millis(100))
+                .unwrap_or_else(|e| e.into_inner());
+            map = next_map;
+        }
+
+        Ok(MediaWriteGuard {
+            locks: self.clone(),
+            key,
+        })
+    }
 }
 
 pub fn probe_media(media_path: &str) -> Result<MediaInfo, String> {
@@ -651,5 +792,113 @@ mod tests {
         assert!(src1.exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn media_file_locks_allow_concurrent_readers() {
+        let locks = MediaFileLocks::default();
+        let path = r"C:\tmp\shared_video.mkv";
+        let g1 = locks.acquire_read(path);
+        let g2 = locks.acquire_read(&path.replace('\\', "/").to_uppercase());
+        drop(g1);
+        drop(g2);
+
+        let (mutex, _) = &*locks.inner;
+        assert!(mutex.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn media_file_locks_writer_waits_for_reader_and_notifies_once() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let locks = MediaFileLocks::default();
+        let path = r"C:\tmp\wait_video.mkv";
+        let read_guard = locks.acquire_read(path);
+
+        let waiting_calls = Arc::new(AtomicUsize::new(0));
+        let acquired = Arc::new(AtomicBool::new(false));
+
+        let locks_w = locks.clone();
+        let waiting_w = waiting_calls.clone();
+        let acquired_w = acquired.clone();
+
+        let handle = std::thread::spawn(move || {
+            let _wg = locks_w
+                .acquire_write(
+                    path,
+                    Some(|| {
+                        waiting_w.fetch_add(1, Ordering::SeqCst);
+                    }),
+                    || false,
+                    "cancelled",
+                )
+                .expect("write lock should acquire after reader drops");
+            acquired_w.store(true, Ordering::SeqCst);
+        });
+
+        let start = std::time::Instant::now();
+        while waiting_calls.load(Ordering::SeqCst) == 0
+            && start.elapsed() < Duration::from_secs(2)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(waiting_calls.load(Ordering::SeqCst), 1);
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(
+            !acquired.load(Ordering::SeqCst),
+            "writer must not acquire while reader is held"
+        );
+        assert_eq!(waiting_calls.load(Ordering::SeqCst), 1);
+
+        drop(read_guard);
+        handle.join().unwrap();
+        assert!(acquired.load(Ordering::SeqCst));
+
+        let (mutex, _) = &*locks.inner;
+        assert!(mutex.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn media_file_locks_writer_cancels_cleanly_while_waiting() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let locks = MediaFileLocks::default();
+        let path = r"C:\tmp\cancel_video.mkv";
+        let read_guard = locks.acquire_read(path);
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let notified = Arc::new(AtomicBool::new(false));
+
+        let locks_w = locks.clone();
+        let cancel_w = cancel_flag.clone();
+        let notified_w = notified.clone();
+
+        let handle = std::thread::spawn(move || {
+            locks_w.acquire_write(
+                path,
+                Some(|| {
+                    notified_w.store(true, Ordering::SeqCst);
+                }),
+                || cancel_w.load(Ordering::SeqCst),
+                "cancelled_msg",
+            )
+        });
+
+        let start = std::time::Instant::now();
+        while !notified.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(notified.load(Ordering::SeqCst));
+        cancel_flag.store(true, Ordering::SeqCst);
+
+        let err = handle.join().unwrap().err().expect("should return cancel error");
+        assert_eq!(err, "cancelled_msg");
+
+        // writer_active must have been cleared so another reader can enter immediately
+        let read_guard_2 = locks.acquire_read(path);
+        drop(read_guard_2);
+        drop(read_guard);
+
+        let (mutex, _) = &*locks.inner;
+        assert!(mutex.lock().unwrap().is_empty());
     }
 }

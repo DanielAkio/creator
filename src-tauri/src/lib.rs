@@ -17,7 +17,7 @@ use config::{
 use media::{
     delete_thumbnail_file, episode_creator_dir, episode_thumbnail_dir, extract_video_frame,
     import_reference_image, prepare_audio_preview_clip, probe_media, scan_episode_files,
-    system32_command, EpisodeFilesScan, MediaInfo,
+    system32_command, EpisodeFilesScan, MediaFileLocks, MediaInfo,
 };
 use serde_json::Value;
 use std::fs::{self, File};
@@ -742,11 +742,13 @@ fn open_path_cmd(app: AppHandle, path: String) -> Result<(), String> {
 fn start_transcription_cmd(
     app: AppHandle,
     state: State<'_, WorkerState>,
+    media_locks: State<'_, MediaFileLocks>,
     req: TranscribeRequest,
 ) -> Result<(), String> {
     let pid_arc = state.active_pid.clone();
+    let locks = media_locks.inner().clone();
     std::thread::spawn(move || {
-        let _ = run_transcription_job(app, pid_arc, req);
+        let _ = run_transcription_job(app, pid_arc, locks, req);
     });
     Ok(())
 }
@@ -831,11 +833,13 @@ async fn generate_series_info_cmd(game_name: String) -> Result<Value, String> {
 async fn run_audio_master_cmd(
     app: AppHandle,
     state: State<'_, AudioMasterState>,
+    media_locks: State<'_, MediaFileLocks>,
     req: AudioMasterRequest,
 ) -> Result<AudioMasterResult, String> {
     let audio_state = state.inner().clone();
+    let locks = media_locks.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        run_audio_master(Some(&app), Some(&audio_state), &req)
+        run_audio_master(Some(&app), Some(&audio_state), Some(&locks), &req)
     })
     .await
     .map_err(|e| format!("Erro interno na masterização de áudio: {e}"))?
@@ -1117,6 +1121,7 @@ pub fn run() {
         })
         .manage(WorkerState::default())
         .manage(AudioMasterState::default())
+        .manage(MediaFileLocks::default())
         .manage(YoutubeUploadState::default())
         .manage(DriveSyncState::default())
         .invoke_handler(tauri::generate_handler![
