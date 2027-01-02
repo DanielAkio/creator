@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Creator Console — Produtividade Desktop para Criadores de Gameplay</title>
+    <meta
+      name="description"
+      content="Creator Console é um aplicativo desktop local para criadores de conteúdo de gameplay: masterização de áudio, transcrição local, fluxo de SEO e thumbnails, sincronização opcional via Google Drive e envio opcional de vídeos usando as credenciais Google Cloud do próprio usuário."
+    />
+    <style>
+      :root {
+        --bg: #09090b;
+        --panel: #111114;
+        --panel-border: #27272a;
+        --text: #f4f4f5;
+        --muted: #a1a1aa;
+        --subtle: #71717a;
+        --accent: #6366f1;
+        --accent-hover: #818cf8;
+        --accent-soft: rgba(99, 102, 241, 0.14);
+        --emerald: #34d399;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: radial-gradient(circle at top, rgba(99, 102, 241, 0.14), transparent 46%),
+          var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial,
+          sans-serif;
+        line-height: 1.6;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      a {
+        color: var(--accent-hover);
+        text-decoration: none;
+      }
+
+      a:hover {
+        text-decoration: underline;
+      }
+
+      .container {
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 0 20px;
+      }
+
+      header {
+        border-bottom: 1px solid var(--panel-border);
+        background: rgba(9, 9, 11, 0.8);
+        backdrop-filter: blur(8px);
+        position: sticky;
+        top: 0;
+      }
+
+      .nav {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 14px 0;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 16px;
+        color: var(--text);
+      }
+
+      .brand-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 999px;
+        background: var(--accent);
+        box-shadow: 0 0 12px rgba(99, 102, 241, 0.8);
+      }
+
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        font-size: 14px;
+      }
+
+      .nav-links a {
+        color: var(--muted);
+      }
+
+      .nav-links a:hover {
+        color: var(--text);
+      }
+
+      main {
+        padding: 56px 0 64px;
+      }
+
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        border: 1px solid rgba(99, 102, 241, 0.4);
+        background: var(--accent-soft);
+        color: #c7d2fe;
+        font-size: 12px;
+        font-weight: 600;
+        margin-bottom: 18px;
+      }
+
+      h1 {
+        margin: 0 0 14px;
+        font-size: clamp(30px, 5vw, 44px);
+        line-height: 1.15;
+        letter-spacing: -0.02em;
+      }
+
+      .lead {
+        margin: 0 0 28px;
+        max-width: 720px;
+        font-size: 17px;
+        color: var(--muted);
+      }
+
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-bottom: 48px;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 10px 18px;
+        border-radius: 10px;
+        font-size: 14px;
+        font-weight: 600;
+        border: 1px solid transparent;
+        transition: background 0.15s ease, border-color 0.15s ease;
+      }
+
+      .btn:hover {
+        text-decoration: none;
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        color: #ffffff;
+      }
+
+      .btn-primary:hover {
+        background: var(--accent-hover);
+      }
+
+      .btn-secondary {
+        background: var(--panel);
+        border-color: var(--panel-border);
+        color: var(--text);
+      }
+
+      .btn-secondary:hover {
+        border-color: #3f3f46;
+      }
+
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 16px;
+        margin-bottom: 40px;
+      }
+
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--panel-border);
+        border-radius: 14px;
+        padding: 20px;
+      }
+
+      .card h2 {
+        margin: 0 0 8px;
+        font-size: 16px;
+        color: var(--text);
+      }
+
+      .card p {
+        margin: 0;
+        font-size: 14px;
+        color: var(--muted);
+      }
+
+      .privacy-box {
+        background: var(--panel);
+        border: 1px solid var(--panel-border);
+        border-radius: 14px;
+        padding: 22px 24px;
+        margin-top: 24px;
+      }
+
+      .privacy-box h2 {
+        margin: 0 0 10px;
+        font-size: 18px;
+      }
+
+      .privacy-box ul {
+        margin: 10px 0 14px;
+        padding-left: 20px;
+        color: var(--muted);
+        font-size: 14px;
+      }
+
+      .privacy-box li + li {
+        margin-top: 6px;
+      }
+
+      .status {
+        color: var(--emerald);
+        font-weight: 600;
+      }
+
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.9em;
+        color: #e4e4e7;
+        background: #18181b;
+        padding: 1px 6px;
+        border-radius: 5px;
+      }
+
+      footer {
+        border-top: 1px solid var(--panel-border);
+        padding: 22px 0 32px;
+        font-size: 13px;
+        color: var(--subtle);
+      }
+
+      .footer-inner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .footer-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="container nav">
+        <a class="brand" href="./">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span>Creator Console</span>
+        </a>
+        <nav class="nav-links" aria-label="Navegação principal">
+          <a href="./privacy.html">Política de Privacidade</a>
+          <a href="https://github.com/DanielAkio/creator" target="_blank" rel="noopener noreferrer">
+            GitHub
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="container">
+      <div class="badge">Aplicativo Desktop · Windows · Código Aberto</div>
+      <h1>Creator Console</h1>
+      <p class="lead">
+        Estúdio desktop de produtividade para criadores de conteúdo de gameplay. Organize suas
+        séries, masterize o áudio das gravações, faça transcrição local na sua GPU/CPU, gere títulos,
+        descrições e thumbnails e — usando suas próprias credenciais OAuth do Google Cloud —
+        sincronize suas configurações no seu Google Drive e envie seus vídeos como Privados.
+      </p>
+
+      <div class="actions">
+        <a class="btn btn-primary" href="./privacy.html">Ler Política de Privacidade</a>
+        <a
+          class="btn btn-secondary"
+          href="https://github.com/DanielAkio/creator"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Ver código no GitHub
+        </a>
+      </div>
+
+      <section class="grid" aria-label="Funcionalidades principais">
+        <article class="card">
+          <h2>Masterização de Áudio</h2>
+          <p>
+            Processamento local via FFmpeg para equilibrar e normalizar faixas separadas de jogo e
+            microfone diretamente nas gravações <code>.mkv</code>.
+          </p>
+        </article>
+
+        <article class="card">
+          <h2>Transcrição Local</h2>
+          <p>
+            Transcrição automática executada no próprio computador do criador com detecção de voz
+            (Silero VAD) e suporte a GPU/CPU.
+          </p>
+        </article>
+
+        <article class="card">
+          <h2>SEO e Thumbnails</h2>
+          <p>
+            Apoio à criação de títulos, descrições, momentos marcantes e thumbnails usando a chave
+            de API própria do usuário.
+          </p>
+        </article>
+
+        <article class="card">
+          <h2>Backup Opcional (Google Drive)</h2>
+          <p>
+            Sincronização opcional exclusivamente na pasta oculta <code>appDataFolder</code> da
+            conta do próprio usuário (<code>drive.appdata</code>), sem acesso aos demais arquivos do
+            Drive.
+          </p>
+        </article>
+
+        <article class="card">
+          <h2>Upload Opcional (YouTube)</h2>
+          <p>
+            Quando conectado explicitamente pelo criador com o próprio
+            <code>client_secret.json</code>, envia vídeos sempre como <strong>Privado</strong>,
+            aplica a thumbnail escolhida, lista/cria playlists e estima o número do próximo
+            episódio.
+          </p>
+        </article>
+
+        <article class="card">
+          <h2>Credenciais Próprias e Locais</h2>
+          <p>
+            Cada usuário cria seu próprio projeto gratuito no Google Cloud e importa o
+            <code>client_secret.json</code> localmente. O desenvolvedor não possui servidores nem
+            coleta dados dos usuários.
+          </p>
+        </article>
+      </section>
+
+      <section class="privacy-box" aria-labelledby="privacidade-resumo">
+        <h2 id="privacidade-resumo">Resumo de Privacidade e Uso de Dados Google</h2>
+        <ul>
+          <li>
+            <span class="status">Credenciais do próprio usuário:</span> cada usuário configura e
+            importa seu próprio <code>client_secret.json</code> localmente em
+            <strong>Configurações → Conta Google</strong>.
+          </li>
+          <li>
+            <span class="status">Escopo mínimo no Drive:</span> apenas
+            <code>drive.appdata</code> (pasta oculta do aplicativo no Google Drive do próprio
+            usuário).
+          </li>
+          <li>
+            <span class="status">YouTube sob demanda:</span> apenas ações explicitamente iniciadas
+            pelo usuário (upload sempre como <strong>Privado</strong>, thumbnails e playlists).
+          </li>
+          <li>
+            <span class="status">Armazenamento local:</span> tokens e configurações permanecem em
+            <code>%APPDATA%\CreatorConsole\</code> e nunca são enviados a servidores do
+            desenvolvedor.
+          </li>
+        </ul>
+        <p style="margin: 0; font-size: 14px; color: var(--muted)">
+          Para detalhes completos em português e resumo em inglês, consulte a
+          <a href="./privacy.html">Política de Privacidade</a>.
+        </p>
+      </section>
+    </main>
+
+    <footer>
+      <div class="container footer-inner">
+        <span>Creator Console — Distribuído sob licença MIT.</span>
+        <div class="footer-links">
+          <a href="./privacy.html">Política de Privacidade</a>
+          <a href="https://github.com/DanielAkio/creator" target="_blank" rel="noopener noreferrer">
+            Repositório GitHub
+          </a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
